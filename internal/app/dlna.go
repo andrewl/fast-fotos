@@ -3,6 +3,7 @@ package app
 import (
 	"bytes"
 	"context"
+	"crypto/sha1"
 	"database/sql"
 	"encoding/xml"
 	"fmt"
@@ -21,7 +22,15 @@ import (
 	"golang.org/x/image/draw"
 )
 
-const dlnaUDN = "uuid:fast-fotos-1"
+// dlnaUDN returns a stable device identifier unique to this instance, so several servers on
+// one network are not mistaken for the same device.
+func (s *Server) dlnaUDN() string {
+	_, port, _ := net.SplitHostPort(s.config.ListenAddress)
+	sum := sha1.Sum([]byte(strings.Join([]string{s.config.InstanceName, s.config.PhotoRoot, s.config.DatabasePath, port}, "\x00")))
+	sum[6] = sum[6]&0x0f | 0x50
+	sum[8] = sum[8]&0x3f | 0x80
+	return fmt.Sprintf("uuid:%x-%x-%x-%x-%x", sum[0:4], sum[4:6], sum[6:8], sum[8:10], sum[10:16])
+}
 
 type dlnaContainer struct {
 	ID     string
@@ -121,7 +130,7 @@ func (s *Server) dlnaDescription(w http.ResponseWriter, r *http.Request) {
       </service>
     </serviceList>
   </device>
-</root>`, dlnaFriendlyName(s.config.InstanceName), dlnaUDN)
+</root>`, dlnaFriendlyName(s.config.InstanceName), s.dlnaUDN())
 	w.Header().Set("Content-Type", "text/xml; charset=utf-8")
 	_, _ = io.WriteString(w, body)
 	_ = address
@@ -177,11 +186,13 @@ func (s *Server) runDLNAAdvertiser(ctx context.Context) {
 	buffer := make([]byte, 2048)
 	for {
 		if ctx.Err() != nil {
+			slog.Debug("DLNA advertiser exiting", "error", ctx.Err())
 			return
 		}
 		_ = conn.SetReadDeadline(time.Now().Add(time.Second))
 		n, remote, err := conn.ReadFromUDP(buffer)
 		if err != nil {
+			slog.Debug("DLNA SSDP read error", "error", err)
 			continue
 		}
 		request := string(buffer[:n])
@@ -213,7 +224,7 @@ func (s *Server) runDLNAAnnouncements(ctx context.Context, conn *net.UDPConn) {
 func (s *Server) sendDLNAMSearchResponse(conn *net.UDPConn, remote *net.UDPAddr) {
 	address := s.dlnaAddress()
 	location := "http://" + address + "/dlna/description.xml"
-	response := fmt.Sprintf("HTTP/1.1 200 OK\r\nCACHE-CONTROL: max-age=1800\r\nLOCATION: %s\r\nST: urn:schemas-upnp-org:device:MediaServer:1\r\nUSN: %s::urn:schemas-upnp-org:device:MediaServer:1\r\nSERVER: Fast-Fotos/1 UPnP/1.0\r\n\r\n", location, dlnaUDN)
+	response := fmt.Sprintf("HTTP/1.1 200 OK\r\nCACHE-CONTROL: max-age=1800\r\nLOCATION: %s\r\nST: urn:schemas-upnp-org:device:MediaServer:1\r\nUSN: %s::urn:schemas-upnp-org:device:MediaServer:1\r\nSERVER: Fast-Fotos/1 UPnP/1.0\r\n\r\n", location, s.dlnaUDN())
 	_, _ = conn.WriteToUDP([]byte(response), remote)
 }
 
@@ -224,7 +235,7 @@ func (s *Server) sendDLNAAnnouncements(conn *net.UDPConn, nts string) {
 	location := "http://" + address + "/dlna/description.xml"
 	target := &net.UDPAddr{IP: net.IPv4(239, 255, 255, 250), Port: 1900}
 	for _, nt := range []string{"upnp:rootdevice", "urn:schemas-upnp-org:device:MediaServer:1", "urn:schemas-upnp-org:service:ContentDirectory:1"} {
-		usn := dlnaUDN
+		usn := s.dlnaUDN()
 		if nt != "upnp:rootdevice" {
 			usn += "::" + nt
 		}

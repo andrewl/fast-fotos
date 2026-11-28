@@ -144,3 +144,11 @@ func TestDLNAFriendlyName(t *testing.T) {
 		t.Fatalf("escaped name = %q", got)
 	}
 }
+
+func TestDLNAUDNIsPerInstance(t *testing.T) {
+	a := &Server{config: Config{PhotoRoot: "/photos", ListenAddress: ":8090"}}
+	b := &Server{config: Config{PhotoRoot: "/photos", ListenAddress: ":8091"}}
+	if a.dlnaUDN() == b.dlnaUDN() || a.dlnaUDN() != a.dlnaUDN() || !strings.HasPrefix(a.dlnaUDN(), "uuid:") {
+		t.Fatalf("UDNs: %s %s", a.dlnaUDN(), b.dlnaUDN())
+	}
+}
