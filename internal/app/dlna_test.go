@@ -1,10 +1,13 @@
 package app
 
 import (
+	"bufio"
 	"bytes"
 	"context"
+	"fmt"
 	"image"
 	"image/jpeg"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -150,5 +153,65 @@ func TestDLNAUDNIsPerInstance(t *testing.T) {
 	b := &Server{config: Config{PhotoRoot: "/photos", ListenAddress: ":8091"}}
 	if a.dlnaUDN() == b.dlnaUDN() || a.dlnaUDN() != a.dlnaUDN() || !strings.HasPrefix(a.dlnaUDN(), "uuid:") {
 		t.Fatalf("UDNs: %s %s", a.dlnaUDN(), b.dlnaUDN())
+	}
+}
+
+func TestDLNAMSearchResponses(t *testing.T) {
+	server := &Server{config: Config{ListenAddress: ":8090"}}
+	sender, err := net.ListenUDP("udp4", &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer sender.Close()
+	receiver, err := net.ListenUDP("udp4", &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer receiver.Close()
+
+	targets := []struct{ target, usn string }{
+		{"upnp:rootdevice", server.dlnaUDN() + "::upnp:rootdevice"},
+		{server.dlnaUDN(), server.dlnaUDN()},
+		{"urn:schemas-upnp-org:device:MediaServer:1", server.dlnaUDN() + "::urn:schemas-upnp-org:device:MediaServer:1"},
+		{"urn:schemas-upnp-org:service:ContentDirectory:1", server.dlnaUDN() + "::urn:schemas-upnp-org:service:ContentDirectory:1"},
+	}
+	for _, search := range []string{"ssdp:all", targets[0].target, targets[1].target, targets[2].target, targets[3].target, "urn:unknown"} {
+		t.Run(search, func(t *testing.T) {
+			message := fmt.Sprintf("M-SEARCH * HTTP/1.1\r\nHOST: 239.255.255.250:1900\r\nMAN: \"ssdp:discover\"\r\nMX: 1\r\nST: %s\r\n\r\n", search)
+			server.sendDLNAMSearchResponse(sender, receiver.LocalAddr().(*net.UDPAddr), message)
+			expected := make(map[string]string)
+			for _, target := range targets {
+				if search == "ssdp:all" || search == target.target {
+					expected[target.target] = target.usn
+				}
+			}
+			for range len(expected) {
+				_ = receiver.SetReadDeadline(time.Now().Add(time.Second))
+				buffer := make([]byte, 2048)
+				n, _, err := receiver.ReadFromUDP(buffer)
+				if err != nil {
+					t.Fatal(err)
+				}
+				response, err := http.ReadResponse(bufio.NewReader(bytes.NewReader(buffer[:n])), nil)
+				if err != nil {
+					t.Fatal(err)
+				}
+				response.Body.Close()
+				target := response.Header.Get("ST")
+				if usn, ok := expected[target]; !ok || response.Header.Get("USN") != usn {
+					t.Fatalf("unexpected ST/USN: %q / %q", target, response.Header.Get("USN"))
+				}
+				if _, ok := response.Header["Ext"]; !ok || response.Header.Get("Location") == "" {
+					t.Fatalf("missing EXT or LOCATION: %v", response.Header)
+				}
+				delete(expected, target)
+			}
+			_ = receiver.SetReadDeadline(time.Now().Add(50 * time.Millisecond))
+			if _, _, err := receiver.ReadFromUDP(make([]byte, 2048)); err == nil {
+				t.Fatal("unexpected extra SSDP response")
+			} else if netErr, ok := err.(net.Error); !ok || !netErr.Timeout() {
+				t.Fatal(err)
+			}
+		})
 	}
 }

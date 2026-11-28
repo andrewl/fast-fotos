@@ -1,6 +1,7 @@
 package app
 
 import (
+	"bufio"
 	"bytes"
 	"context"
 	"crypto/sha1"
@@ -182,7 +183,7 @@ func (s *Server) runDLNAAdvertiser(ctx context.Context) {
 		return
 	}
 	defer conn.Close()
-	go s.runDLNAAnnouncements(ctx, conn)
+	go s.runDLNAAnnouncements(ctx)
 	buffer := make([]byte, 2048)
 	for {
 		if ctx.Err() != nil {
@@ -192,19 +193,27 @@ func (s *Server) runDLNAAdvertiser(ctx context.Context) {
 		_ = conn.SetReadDeadline(time.Now().Add(time.Second))
 		n, remote, err := conn.ReadFromUDP(buffer)
 		if err != nil {
+			if netErr, ok := err.(net.Error); ok && netErr.Timeout() {
+				continue
+			}
 			slog.Debug("DLNA SSDP read error", "error", err)
 			continue
 		}
-		request := string(buffer[:n])
-		if strings.HasPrefix(request, "M-SEARCH ") {
-			s.sendDLNAMSearchResponse(conn, remote)
-		}
+		s.sendDLNAMSearchResponse(conn, remote, string(buffer[:n]))
 	}
 }
 
 // runDLNAAnnouncements broadcasts periodic SSDP alive and shutdown announcements.
-// Inputs: the lifecycle context and UDP connection; output: none.
-func (s *Server) runDLNAAnnouncements(ctx context.Context, conn *net.UDPConn) {
+// Input: the lifecycle context; output: none.
+func (s *Server) runDLNAAnnouncements(ctx context.Context) {
+	// ListenMulticastUDP disables multicast loopback, so use a separate sender
+	// to make announcements visible to clients on the same host.
+	conn, err := net.ListenUDP("udp4", nil)
+	if err != nil {
+		slog.Warn("DLNA SSDP announcement socket unavailable", "error", err)
+		return
+	}
+	defer conn.Close()
 	s.sendDLNAAnnouncements(conn, "ssdp:alive")
 	ticker := time.NewTicker(30 * time.Second)
 	defer ticker.Stop()
@@ -221,11 +230,36 @@ func (s *Server) runDLNAAnnouncements(ctx context.Context, conn *net.UDPConn) {
 
 // sendDLNAMSearchResponse sends the media-server response to an SSDP M-SEARCH requester.
 // Inputs: a UDP connection and remote address; output: none.
-func (s *Server) sendDLNAMSearchResponse(conn *net.UDPConn, remote *net.UDPAddr) {
+func (s *Server) sendDLNAMSearchResponse(conn *net.UDPConn, remote *net.UDPAddr, message string) {
+	request, err := http.ReadRequest(bufio.NewReader(strings.NewReader(message)))
+	if err != nil || request.Method != "M-SEARCH" || request.URL.String() != "*" {
+		return
+	}
+	defer request.Body.Close()
+	if !strings.EqualFold(strings.TrimSpace(request.Header.Get("MAN")), `"ssdp:discover"`) {
+		return
+	}
+	searchTarget := request.Header.Get("ST")
 	address := s.dlnaAddress()
 	location := "http://" + address + "/dlna/description.xml"
-	response := fmt.Sprintf("HTTP/1.1 200 OK\r\nCACHE-CONTROL: max-age=1800\r\nLOCATION: %s\r\nST: urn:schemas-upnp-org:device:MediaServer:1\r\nUSN: %s::urn:schemas-upnp-org:device:MediaServer:1\r\nSERVER: Fast-Fotos/1 UPnP/1.0\r\n\r\n", location, s.dlnaUDN())
-	_, _ = conn.WriteToUDP([]byte(response), remote)
+	for _, target := range s.dlnaSearchTargets() {
+		if !strings.EqualFold(searchTarget, "ssdp:all") && !strings.EqualFold(searchTarget, target) {
+			continue
+		}
+		response := fmt.Sprintf("HTTP/1.1 200 OK\r\nCACHE-CONTROL: max-age=1800\r\nEXT:\r\nLOCATION: %s\r\nST: %s\r\nUSN: %s\r\nSERVER: Fast-Fotos/1 UPnP/1.0\r\nCONTENT-LENGTH: 0\r\n\r\n", location, target, s.dlnaUSN(target))
+		_, _ = conn.WriteToUDP([]byte(response), remote)
+	}
+}
+
+func (s *Server) dlnaSearchTargets() []string {
+	return []string{"upnp:rootdevice", s.dlnaUDN(), "urn:schemas-upnp-org:device:MediaServer:1", "urn:schemas-upnp-org:service:ContentDirectory:1"}
+}
+
+func (s *Server) dlnaUSN(target string) string {
+	if target == s.dlnaUDN() {
+		return target
+	}
+	return s.dlnaUDN() + "::" + target
 }
 
 // sendDLNAAnnouncements broadcasts the given SSDP notification type for supported device services.
@@ -234,12 +268,8 @@ func (s *Server) sendDLNAAnnouncements(conn *net.UDPConn, nts string) {
 	address := s.dlnaAddress()
 	location := "http://" + address + "/dlna/description.xml"
 	target := &net.UDPAddr{IP: net.IPv4(239, 255, 255, 250), Port: 1900}
-	for _, nt := range []string{"upnp:rootdevice", "urn:schemas-upnp-org:device:MediaServer:1", "urn:schemas-upnp-org:service:ContentDirectory:1"} {
-		usn := s.dlnaUDN()
-		if nt != "upnp:rootdevice" {
-			usn += "::" + nt
-		}
-		body := fmt.Sprintf("NOTIFY * HTTP/1.1\r\nHOST: 239.255.255.250:1900\r\nCACHE-CONTROL: max-age=1800\r\nLOCATION: %s\r\nNT: %s\r\nNTS: %s\r\nUSN: %s\r\nSERVER: Fast-Fotos/1 UPnP/1.0\r\n\r\n", location, nt, nts, usn)
+	for _, nt := range s.dlnaSearchTargets() {
+		body := fmt.Sprintf("NOTIFY * HTTP/1.1\r\nHOST: 239.255.255.250:1900\r\nCACHE-CONTROL: max-age=1800\r\nLOCATION: %s\r\nNT: %s\r\nNTS: %s\r\nUSN: %s\r\nSERVER: Fast-Fotos/1 UPnP/1.0\r\n\r\n", location, nt, nts, s.dlnaUSN(nt))
 		_, _ = conn.WriteToUDP([]byte(body), target)
 	}
 }
