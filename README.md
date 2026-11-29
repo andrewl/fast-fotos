@@ -36,7 +36,8 @@ thumbnail resizing. `THUMBNAIL_MAX_DIMENSION` controls the maximum thumbnail sid
 Set `LOG_LEVEL` to `debug`, `info` (default), `warn`, or `error` to control application
 log verbosity. Application logs are written to stdout.
 At `debug` level, SQL statements are logged with their source function and line,
-without their bound parameter values.
+without their bound parameter values. Pages also show a collapsible template
+variables panel, which may expose photo metadata and filesystem paths to visitors.
 `make dev` runs the application with debug logging enabled.
 
 Compose installs the default offline reverse-geocoding provider automatically on

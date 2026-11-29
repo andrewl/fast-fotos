@@ -1,7 +1,7 @@
 {{define "photos"}}{{template "photos-content" .}}{{end}}
 {{define "photos-content"}}
 <div class="gallery-head">
-  <h1>{{if .Collection}}{{.Collection.Name}}{{else if .SelectedMonth}}{{monthLabel .SelectedMonth}}{{else if eq .Page "search"}}Search results{{else if eq .Page "selected"}}Selected photos{{else if eq .Page "cluster"}}Map cluster{{else}}Photos{{end}}</h1>
+  <h1>{{if .Collection}}{{.Collection.Name}}{{else if .SelectedMonth}}{{monthLabel .SelectedMonth}}{{else if eq .Page "search"}}Search results{{else if eq .Page "selected"}}Selected photos{{else if eq .Page "cluster"}}Map cluster{{else if eq .Page "this-week"}}Photos taken this week{{else}}Photos{{end}}</h1>
   {{if eq .Page "search"}}
   <span class="search-result-count">Matched {{len .Photos}} photos</span>{{end}}
     <div class="header-actions">

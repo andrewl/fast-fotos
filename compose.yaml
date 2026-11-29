@@ -1,9 +1,11 @@
 services:
   app:
     build: .
-    ports:
-      - "8090:8090"
+      #ports:
+      #- "8090:8090"
+    network_mode: host
     environment:
+      LISTEN_ADDR: ":8091"
       DATABASE_PATH: /data/fast-fotos.db
       PHOTO_ROOT: /photos
       INDEX_WORKER: 2

@@ -9,7 +9,10 @@
   <div class="map-head"><span id="map-status" aria-live="polite"></span></div>
   <div id="photo-map" data-return-url="{{.MapReturnURL}}" data-photo-id="{{.MapPhotoID}}" data-photo-ids="{{.MapPhotoIDsCSV}}" data-settlement="{{.SelectedSettlement}}" data-region="{{.SelectedRegion}}" data-cluster-photo-zoom="12"{{with .MapBounds}} data-min-lat="{{.MinLatitude}}" data-min-lng="{{.MinLongitude}}" data-max-lat="{{.MaxLatitude}}" data-max-lng="{{.MaxLongitude}}"{{end}} role="application" aria-label="Map of geotagged photos"></div>
   <div id="cluster-photos" hidden>
-    <button type="button" id="cluster-photos-back">Back to map</button>
+    <div class="gallery-head">
+      <button type="button" id="cluster-photos-back">Back to map</button>
+      <div class="header-actions">{{template "download-menu" .}}</div>
+    </div>
     <div class="grid"></div>
   </div>
 </section>

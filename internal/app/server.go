@@ -138,6 +138,7 @@ type Collection = Gallery
 
 // PageData contains all contextual view data passed to HTML templates for rendering.
 type PageData struct {
+	DebugVariables     string `json:"-"`
 	Page               string
 	InstanceName       string
 	Photos             []Photo
@@ -314,6 +315,7 @@ func (s *Server) Routes() http.Handler {
 	mux.HandleFunc("POST /dlna/control", s.dlnaControl)
 	mux.Handle("GET /static/", http.StripPrefix("/static/", http.FileServerFS(mustSub(staticFiles, "static"))))
 	mux.HandleFunc("GET /", s.home)
+	mux.HandleFunc("GET /timeline", s.timeline)
 	mux.HandleFunc("GET /timeline/", s.timeline)
 	mux.HandleFunc("GET /search", s.search)
 	mux.HandleFunc("GET /search/", s.search)
@@ -447,8 +449,21 @@ func (s *Server) timeline(w http.ResponseWriter, r *http.Request) {
 		month = month[:4] + "-" + month[5:]
 	}
 	if !validMonth(month) {
-		http.NotFound(w, r)
-		return
+
+		//get the most recent month from the database
+		months, err := s.db.Months(r.Context())
+		if err != nil {
+			slog.Error("Failed to load months", "error", err)
+			http.Error(w, "Could not load photo library", http.StatusInternalServerError)
+			return
+		}
+
+		if len(months) > 0 {
+			month = months[0].Key
+		} else {
+			http.NotFound(w, r)
+			return
+		}
 	}
 	months, err := s.db.Months(r.Context())
 	if err != nil {
@@ -2719,6 +2734,15 @@ func (s *Server) render(w http.ResponseWriter, name string, data PageData) {
 		http.Error(w, "Unknown page", http.StatusInternalServerError)
 		return
 	}
+	if s.config.LogLevel == slog.LevelDebug {
+		variables, err := json.MarshalIndent(data, "", "  ")
+		if err != nil {
+			slog.Error("marshal template variables", "error", err)
+			data.DebugVariables = "Could not serialize template variables: " + err.Error()
+		} else {
+			data.DebugVariables = string(variables)
+		}
+	}
 	if err := page.ExecuteTemplate(w, name, data); err != nil {
 		slog.Error("template execution failed", "name", name, "error", err)
 		http.Error(w, "Could not render page", http.StatusInternalServerError)
@@ -2736,8 +2760,15 @@ func parseTemplates() (map[string]*template.Template, error) {
 		"qualityBand":      qualityBandName,
 		"deref":            func(v *float64) float64 { return *v },
 		"imagePath":        imagePath,
-		"join":             strings.Join,
-		"urlquery":         url.QueryEscape,
+		"photoIDs": func(photos []Photo) string {
+			ids := make([]string, len(photos))
+			for i, photo := range photos {
+				ids[i] = strconv.FormatInt(photo.ID, 10)
+			}
+			return strings.Join(ids, ",")
+		},
+		"join":     strings.Join,
+		"urlquery": url.QueryEscape,
 	}
 	pages := map[string][]string{
 		"home":         {"templates/base.html", "templates/home.html", "templates/gallery.html"},
@@ -2749,7 +2780,7 @@ func parseTemplates() (map[string]*template.Template, error) {
 		"collection":   {"templates/base.html", "templates/collection.html", "templates/gallery.html"},
 		"selected":     {"templates/base.html", "templates/selected.html", "templates/gallery.html"},
 		"gallery-full": {"templates/base.html", "templates/gallery_full.html", "templates/gallery.html"},
-		"locations":    {"templates/base.html", "templates/locations.html"},
+		"locations":    {"templates/base.html", "templates/locations.html", "templates/gallery.html"},
 		"cluster":      {"templates/base.html", "templates/cluster.html", "templates/gallery.html"},
 		"thisweek":     {"templates/base.html", "templates/thisweek.html", "templates/gallery.html"},
 		"events":       {"templates/base.html", "templates/events.html", "templates/gallery.html"},

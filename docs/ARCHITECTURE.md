@@ -220,8 +220,11 @@ npm run test:e2e
 
 Current tests cover template parsing, date formatting, indexing progress state,
 thumbnail creation, supported-path filtering, and ZIP downloads. The Playwright
-end-to-end test uses the four images in `test-images/`, runs a full re-index through
-the maintenance page, and verifies that the home page renders four thumbnails.
+suite (`npm run test:e2e`) builds and starts the app through
+`scripts/ui-test-server.sh`, using a fresh copy of `test-data/fast-fotos-test.db`
+and the photos in `test-photos/`. It covers the timeline, photo selection, and
+galleries; selection and galleries are reset before each test. The indexing test
+runs last because a full re-index rewrites the fixture data.
 
 ## Planned work
 

@@ -4,7 +4,10 @@ import (
 	"archive/zip"
 	"bytes"
 	"context"
+	"encoding/json"
+	"html"
 	"io"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -334,6 +337,154 @@ func TestParseTemplates(t *testing.T) {
 		if templates[name] == nil {
 			t.Errorf("template %q was not created", name)
 		}
+	}
+}
+
+func TestDownloadMenuOnPhotoPages(t *testing.T) {
+	templates, err := parseTemplates()
+	if err != nil {
+		t.Fatal(err)
+	}
+	server := &Server{templates: templates}
+	photos := []Photo{{ID: 1, Path: "a.jpg"}, {ID: 2, Path: "b.jpg"}}
+	for _, name := range []string{"home", "search", "selected", "gallery-full", "cluster", "thisweek", "events", "collection"} {
+		t.Run(name, func(t *testing.T) {
+			data := PageData{Page: name, Photos: photos, Selected: map[int64]bool{1: true}}
+			if name == "events" {
+				data.Event = &Event{Name: "Event"}
+			}
+			if name == "collection" {
+				data.Page = "galleries"
+				data.Collection = &Collection{ID: 42, Name: "Gallery"}
+			}
+			response := httptest.NewRecorder()
+			server.render(response, name, data)
+			body := response.Body.String()
+			_, menu, found := strings.Cut(body, `aria-label="Open download menu"`)
+			if response.Code != http.StatusOK || !found {
+				t.Fatalf("status %d or missing download menu: %s", response.Code, body)
+			}
+			menu, _, _ = strings.Cut(menu, "</details>")
+			for _, label := range []string{"Download with raw files", "Download without raw files", "Download processed with raw files"} {
+				if !strings.Contains(menu, label) {
+					t.Errorf("missing %q", label)
+				}
+			}
+			if name == "collection" {
+				if strings.Contains(strings.Split(body, "</aside>")[0], "/download?") {
+					t.Errorf("gallery download links not moved from sidebar: %s", body)
+				}
+			}
+			prefix := "/download?ids=1%2c2&amp;"
+			if name == "collection" {
+				prefix = "/galleries/42/download?"
+			} else if strings.Count(menu, "data-download-page") != 3 {
+				t.Errorf("page download links do not include all photos: %s", menu)
+			}
+			for _, query := range []string{"raw=true", "raw=false", "raw=true&amp;processed=true"} {
+				if !strings.Contains(menu, `href="`+prefix+query+`"`) {
+					t.Errorf("missing download link %s%s", prefix, query)
+				}
+			}
+		})
+	}
+	response := httptest.NewRecorder()
+	server.render(response, "locations", PageData{Page: "locations", Selected: map[int64]bool{}})
+	body := response.Body.String()
+	_, cluster, found := strings.Cut(body, `id="cluster-photos"`)
+	if response.Code != http.StatusOK || !found || !strings.Contains(cluster, `aria-label="Open download menu"`) {
+		t.Errorf("map cluster missing download menu: %s", body)
+	}
+	response = httptest.NewRecorder()
+	server.render(response, "home", PageData{Page: "home", Selected: map[int64]bool{}})
+	if strings.Contains(response.Body.String(), `aria-label="Open download menu"`) {
+		t.Error("empty photo page has a download menu")
+	}
+}
+
+func TestDebugTemplateVariables(t *testing.T) {
+	ctx := context.Background()
+	db, err := OpenDB(ctx, filepath.Join(t.TempDir(), "test.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	now := time.Now().UTC()
+	if err := db.UpsertPhoto(ctx, PhotoRecord{Path: "example.jpg", TakenAt: now, IndexedAt: now, MediaType: "photo"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.SelectPhotos(ctx, []int64{1}); err != nil {
+		t.Fatal(err)
+	}
+	templates, err := parseTemplates()
+	if err != nil {
+		t.Fatal(err)
+	}
+	server := &Server{db: db, templates: templates, config: Config{
+		LogLevel: slog.LevelDebug, InstanceName: "<script>alert(1)</script>",
+	}}
+	response := httptest.NewRecorder()
+	server.render(response, "home", PageData{
+		Page: "home", Photos: []Photo{{ID: 1, Path: "example.jpg"}},
+		Collections: []Collection{{ID: SelectedCollectionID, Name: "selected"}, {ID: 1, Name: "gallery"}},
+	})
+	body := response.Body.String()
+	if response.Code != http.StatusOK || strings.Contains(body, "<script>alert(1)</script>") {
+		t.Fatalf("unsafe or failed response: %d %s", response.Code, body)
+	}
+	_, after, found := strings.Cut(body, `<details class="debug-variables">`)
+	if !found {
+		t.Fatal("debug panel missing")
+	}
+	_, after, found = strings.Cut(after, "<pre>")
+	if !found {
+		t.Fatal("debug variables missing")
+	}
+	variables, _, found := strings.Cut(after, "</pre>")
+	if !found {
+		t.Fatal("debug variables not terminated")
+	}
+	var data PageData
+	if err := json.Unmarshal([]byte(html.UnescapeString(variables)), &data); err != nil {
+		t.Fatalf("invalid debug variables: %v", err)
+	}
+	if data.InstanceName != server.config.InstanceName || len(data.Photos) != 1 || data.Photos[0].Path != "example.jpg" ||
+		len(data.Collections) != 1 || data.Collections[0].Name != "gallery" || !data.Selected[1] {
+		t.Fatalf("debug variables do not reflect rendered context: %+v", data)
+	}
+
+	for _, level := range []slog.Level{slog.LevelInfo, slog.LevelWarn, slog.LevelError} {
+		server.config.LogLevel = level
+		response = httptest.NewRecorder()
+		server.render(response, "home", PageData{Page: "home"})
+		if response.Code != http.StatusOK || strings.Contains(response.Body.String(), `class="debug-variables"`) {
+			t.Errorf("level %s: unexpected debug panel or status %d", level, response.Code)
+		}
+	}
+}
+
+func TestDebugPanelOnPages(t *testing.T) {
+	db, err := OpenDB(context.Background(), filepath.Join(t.TempDir(), "test.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	templates, err := parseTemplates()
+	if err != nil {
+		t.Fatal(err)
+	}
+	server := &Server{db: db, templates: templates, config: Config{LogLevel: slog.LevelDebug}}
+	for path, handler := range map[string]http.HandlerFunc{
+		"/": server.home, "/search": server.search, "/locations": server.locations,
+		"/maintenance": server.maintenance, "/events": server.eventsPage,
+	} {
+		t.Run(path, func(t *testing.T) {
+			response := httptest.NewRecorder()
+			handler(response, httptest.NewRequest(http.MethodGet, path, nil))
+			if response.Code != http.StatusOK || !strings.Contains(response.Body.String(), `<summary>Template variables</summary>`) {
+				t.Errorf("status %d or missing panel: %s", response.Code, response.Body.String())
+			}
+		})
 	}
 }
 

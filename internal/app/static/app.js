@@ -92,6 +92,21 @@ document.addEventListener("DOMContentLoaded", () => {
 });
 
 document.addEventListener("click", (event) => {
+  const download = event.target.closest("[data-download-page]");
+  if (download) {
+    const container = download.closest("#gallery, #cluster-photos") || document;
+    const ids = Array.from(container.querySelectorAll("[data-photo-selection]"), (input) => input.value);
+    if (ids.length === 0) {
+      event.preventDefault();
+    } else {
+      const url = new URL(download.href);
+      url.searchParams.set("ids", ids.join(","));
+      download.href = url.href;
+    }
+  }
+});
+
+document.addEventListener("click", (event) => {
   const month = event.target.closest(".month");
   if (!month || !month.hasAttribute("hx-get")) return;
 

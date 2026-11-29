@@ -1,11 +1,6 @@
-const { test, expect } = require("@playwright/test");
+const { test, expect } = require("./fixtures");
 
-test.setTimeout(240000);
-
-test("collections page load but there are no collections", async ({ page }) => {
-  await page.goto("/collections");
-  await expect(page.toContainText("collections", {
-    timeout: 240000,
-  }));
-
+test("galleries page loads with no galleries", async ({ page }) => {
+  await page.goto("/galleries");
+  await expect(page.locator("aside")).toContainText("No galleries yet.");
 });
