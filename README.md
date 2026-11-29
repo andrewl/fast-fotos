@@ -139,6 +139,39 @@ Running tests
 go test -v ./...
 npm run test:e2e
 
+Test photo credits
+
+The browser tests use the 20 photographs in `test-photos/`, which are the 20-photo test
+corpus from [Image Load Lab](https://imageloadlab.com/image-credits) (downloaded from
+Wikimedia Commons on 29 September 2026). All are published under the
+[CC0 1.0](https://creativecommons.org/publicdomain/zero/1.0/) public-domain dedication,
+except `snow.jpg`, which is a public-domain work. No credit is legally required; the
+authors and sources are listed so the files can be checked and downloaded again. File
+metadata (such as capture dates) may differ from the originals.
+
+| File | Title on Wikimedia Commons | Author | Licence |
+|---|---|---|---|
+| `landscape.jpg` | [Lake Mountain Landscape](https://commons.wikimedia.org/wiki/File:Lake_Mountain_Landscape.jpg) | Bonnie Moreland | CC0 |
+| `forest.jpg` | [Berk Birch (titel op object) … RP-P-1989-97](https://commons.wikimedia.org/wiki/File:Berk_Birch_\(titel_op_object\)_Verschillende_soorten_bomen_\(serietitel\)_Delineations_of_the_General_Character,_Ramifications_and_Foliage_of_Forest_Trees_\(serietitel\),_RP-P-1989-97.jpg) | Rijksmuseum | CC0 |
+| `city-night.jpg` | [Price Building illuminated at night in Quebec City](https://commons.wikimedia.org/wiki/File:Price_Building_illuminated_at_night_in_Quebec_City.jpg) | Wilfredor | CC0 |
+| `architecture.jpg` | [Cube berlin](https://commons.wikimedia.org/wiki/File:Cube_berlin.jpg) | Shisma | CC0 |
+| `food.jpg` | [Piece of chocolate cake on a white plate decorated with chocolate sauce](https://commons.wikimedia.org/wiki/File:Piece_of_chocolate_cake_on_a_white_plate_decorated_with_chocolate_sauce.jpg) | Daria Yakovleva (minor edits by Subsidiary account) | CC0 |
+| `flower.jpg` | [Macro flower wallpaper](https://commons.wikimedia.org/wiki/File:Macro_flower_wallpaper.jpg) | Free Nature Stock | CC0 |
+| `animal-fur.jpg` | [Secondhand vintage fur coats and shawls in Prague shop](https://commons.wikimedia.org/wiki/File:Secondhand_vintage_fur_coats_and_shawls_in_Prague_shop.jpg) | MAKY.OREL | CC0 |
+| `bird.jpg` | [Speculum Feather from Pacific Black Duck](https://commons.wikimedia.org/wiki/File:Speculum_Feather_from_Pacific_Black_Duck.jpg) | Hallo3800 | CC0 |
+| `beach-sky.jpg` | [Sunset sea and sky (Unsplash)](https://commons.wikimedia.org/wiki/File:Sunset_sea_and_sky_\(Unsplash\).jpg) | James Harris jharris | CC0 |
+| `street-sign.jpg` | [Street sign in San Ramón, Costa Rica](https://commons.wikimedia.org/wiki/File:Street_sign_in_San_Ram%C3%B3n,_Costa_Rica.jpg) | Bernard Gagnon | CC0 |
+| `market.jpg` | [Sang Farsh Fruit and Vegetable Market](https://commons.wikimedia.org/wiki/File:Sang_Farsh_Fruit_and_Vegetable_Market.jpg) | Behnam9395 | CC0 |
+| `interior.jpg` | [Living room of a typical rural house in northeast Brazil](https://commons.wikimedia.org/wiki/File:Living_room_of_a_typical_rural_house_in_northeast_Brazil.jpg) | Wilfredor | CC0 |
+| `car.jpg` | [Google Street View camera car in Barcelona](https://commons.wikimedia.org/wiki/File:Google_Street_View_camera_car_in_Barcelona.jpg) | Jove | CC0 |
+| `snow.jpg` | [Winter (The Vicarage Garden under Snow) – Van Gogh](https://commons.wikimedia.org/wiki/File:Winter_\(The_Vicarage_Garden_under_Snow\)_-_Van_Gogh.jpg) | Vincent van Gogh | Public domain |
+| `sunset.jpg` | [Sunset Key and Sailboats, Florida, 2025](https://commons.wikimedia.org/wiki/File:Sunset_Key_and_Sailboats,_Florida,_2025.jpg) | Julian Lupyan | CC0 |
+| `texture-rock.jpg` | [Grey speckled patchy granite rock seamless stone surface texture](https://commons.wikimedia.org/wiki/File:Grey_speckled_patchy_granite_rock_seamless_stone_surface_texture.jpg) | Sisters.seamless | CC0 |
+| `waterfall.jpg` | [Cascade de Glandieu, octobre 2019 (1)](https://commons.wikimedia.org/wiki/File:Cascade_de_Glandieu,_octobre_2019_\(1\).jpg) | Benoît Prieur | CC0 |
+| `coffee.jpg` | [Cup of coffee in Café Butter – Prenzlauer Berg, Berlin](https://commons.wikimedia.org/wiki/File:Cup_of_coffee_in_Caf%C3%A9_Butter_-_Prenzlauer_Berg,_Berlin.jpg) | Edward | CC0 |
+| `bicycle.jpg` | [Bike on a snowy street in Quebec City at night](https://commons.wikimedia.org/wiki/File:Bike_on_a_snowy_street_in_Quebec_City_at_night.jpg) | Wilfredor | CC0 |
+| `desert.jpg` | [Sossusvlei Dunes Namib](https://commons.wikimedia.org/wiki/File:Sossusvlei_Dunes_Namib.jpg) | Vicartb | CC0 |
+
 TODO
 - saved as new collection
 -- create collection called 'saved items' with id = 0. this cannot be deleted
