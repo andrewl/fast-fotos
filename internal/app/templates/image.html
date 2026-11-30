@@ -3,17 +3,17 @@
 <aside class="image-info">
   <h2>More Photos</h2>
   <div>
-    <a href="{{.ReturnURL}}">Back to {{.CollectionName}}</a>
+    <button type="button" hx-target="body" hx-get="{{.ReturnURL}}">Back to {{.CollectionName}}</button>
   </div>
   <div>
-    <a href="/similar/{{.Photo.ID}}">Find similar photos</a>
+    <a class="image-action" href="/similar/{{.Photo.ID}}">Find similar photos</a>
   </div>
   {{if .MapURL}}
   <div>
-    <a href="/near-to/{{.Photo.ID}}">Find nearby photos</a>
+    <button type="button" hx-target="body" hx-get="/near-to/{{.Photo.ID}}">Find nearby photos</button>
   </div>
   <div>
-    <a href="{{.MapURL}}">View on map</a>
+    <button type="button" hx-target="body" hx-get="{{.MapURL}}">View on map</button>
   </div>
   {{end}}
   <div>
@@ -22,14 +22,14 @@
   <h2>Downloads</h2>
   {{if .Photo.RawPath}}
   <div>
-    <a href="/raw/{{.Photo.ID}}">Raw file</a>
+    <button type="button" hx-target="body" hx-get="/raw/{{.Photo.ID}}">Raw file</button>
   </div>
   {{end}}
   <div>
-    <a href="/download?ids={{.Photo.ID}}&amp;raw=true" download>Image</a>
+    <button type="button" hx-target="body" hx-get="/download?ids={{.Photo.ID}}&amp;raw=true" download>Image</button>
   </div>
   <div>
-    <a href="/download/?ids={{.Photo.ID}}&amp;raw=true&amp;processed=true" download>Processed image</a>
+    <button type="button" hx-target="body" hx-get="/download/?ids={{.Photo.ID}}&amp;raw=true&amp;processed=true" download>Processed image</button>
   </div>
   <h2>Details</h2>
   <dl>
