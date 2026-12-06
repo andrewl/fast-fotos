@@ -28,8 +28,7 @@
   </header>
   <main>{{template "content" .}}</main>
   <dialog id="add-to-gallery-dialog">
-    <form id="add-to-gallery-form" data-append-photo-ids hx-post="/gallery" hx-swap="none">
-      <input name="ids" type="hidden">
+    <form id="add-to-gallery-form" method="post" action="/gallery">
       <h2>Add selected to gallery</h2>
       <div>
       <label>Existing gallery
@@ -43,7 +42,7 @@
       <label>New gallery name <input name="name" maxlength="200"></label>
       </div>
       <p id="add-to-gallery-error" role="alert" hidden></p>
-      <div class="dialog-actions"><button data-close-gallery-dialog type="submit">Add to gallery</button><button type="button" data-close-gallery-dialog>Cancel</button></div>
+      <div class="dialog-actions"><button type="submit">Add to gallery</button><button type="button" data-close-gallery-dialog>Cancel</button></div>
     </form>
   </dialog>
   <section id="photo-viewer" class="photo-viewer" hidden aria-label="Photo viewer">

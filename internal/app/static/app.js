@@ -141,12 +141,28 @@ document.addEventListener("click", (event) => {
 });
 
 
-document.addEventListener("htmx:responseError", (event) => {
-  if (!event.detail.elt.matches("#add-to-gallery-form")) return;
-
+document.addEventListener("submit", async (event) => {
+  if (!event.target.matches("#add-to-gallery-form")) return;
+  event.preventDefault();
+  const form = event.target;
   const error = document.querySelector("#add-to-gallery-error");
-  error.textContent = event.detail.xhr.responseText || "Could not add photos to the gallery";
-  error.hidden = false;
+  const button = form.querySelector('button[type="submit"]');
+  const ids = Array.from(document.querySelectorAll(".photo [data-photo-selection]:checked"), (input) => input.value);
+  const body = new URLSearchParams(new FormData(form));
+  body.set("ids", ids.join(","));
+  error.hidden = true;
+  button.disabled = true;
+  try {
+    const response = await fetch(form.action, { method: "POST", body });
+    if (!response.ok) throw new Error((await response.text()).trim() || "Could not add photos to the gallery");
+    const redirect = response.headers.get("HX-Redirect");
+    if (!redirect) throw new Error("Could not open the gallery");
+    window.location.assign(redirect);
+  } catch (err) {
+    error.textContent = err.message || "Could not add photos to the gallery";
+    error.hidden = false;
+    button.disabled = false;
+  }
 });
 
 // Opens the photo viewer using metadata stored on a preview trigger element.
