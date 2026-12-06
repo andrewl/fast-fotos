@@ -30,7 +30,12 @@ function persistSelection(ids, selected) {
   const validIDs = ids.map((id) => String(id).trim()).filter((id) => /^\d+$/.test(id));
   if (validIDs.length === 0) return;
   const body = new URLSearchParams({ ids: validIDs.join(",") });
-  fetch("/selection", { method: selected ? "POST" : "DELETE", body }).catch((error) => {
+  const method = selected ? "POST" : "DELETE";
+  console.debug("[selection] persist", method, validIDs);
+  fetch("/selection", { method, body }).then((response) => {
+    console.debug("[selection] persisted", method, validIDs, response.status);
+    if (!response.ok) console.error("Selection request failed", method, response.status);
+  }).catch((error) => {
     console.error("Could not save selection", error);
   });
 }
@@ -68,7 +73,10 @@ function clearSelection() {
     input.checked = false;
     if (/^\/selected\/?$/.test(window.location.pathname)) input.closest(".photo")?.remove();
   });
-  fetch("/selection/clear", { method: "POST" }).catch((error) => {
+  console.debug("[selection] clear all");
+  fetch("/selection/clear", { method: "POST" }).then((response) => {
+    console.debug("[selection] cleared", response.status);
+  }).catch((error) => {
     console.error("Could not clear selection", error);
   });
   updateActionMenu();

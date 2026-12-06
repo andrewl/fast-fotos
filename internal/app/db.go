@@ -1490,7 +1490,9 @@ func (d *DB) AddPhotosToCollection(ctx context.Context, collectionID int64, phot
 	if err != nil {
 		return 0, err
 	}
-	return result.RowsAffected()
+	added, err := result.RowsAffected()
+	slog.Debug("Added photos to collection", "collection_id", collectionID, "requested", len(photoIDs), "added", added)
+	return added, err
 }
 
 // AddPhotosToGallery adds photos to a user gallery.
@@ -1504,9 +1506,14 @@ func (d *DB) RemovePhotosFromCollection(ctx context.Context, collectionID int64,
 		return nil
 	}
 	placeholders, args := idPlaceholders(photoIDs)
-	_, err := d.sql.ExecContext(ctx, `DELETE FROM collection_photos WHERE collection_id = ?
+	result, err := d.sql.ExecContext(ctx, `DELETE FROM collection_photos WHERE collection_id = ?
 		AND photo_id IN (`+placeholders+`)`, append([]any{collectionID}, args...)...)
-	return err
+	if err != nil {
+		return err
+	}
+	removed, _ := result.RowsAffected()
+	slog.Debug("Removed photos from collection", "collection_id", collectionID, "requested", len(photoIDs), "removed", removed)
+	return nil
 }
 
 // RemovePhotosFromGallery removes photos from a user gallery.
@@ -1556,6 +1563,7 @@ func (d *DB) SelectedPhotoIDs(ctx context.Context) (map[int64]bool, error) {
 		}
 		ids[id] = true
 	}
+	slog.Debug("Loaded selected photo IDs", "count", len(ids))
 	return ids, rows.Err()
 }
 
@@ -1584,6 +1592,11 @@ func (d *DB) ClearSelection(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	_, err = d.sql.ExecContext(ctx, `DELETE FROM collection_photos WHERE collection_id = ?`, id)
-	return err
+	result, err := d.sql.ExecContext(ctx, `DELETE FROM collection_photos WHERE collection_id = ?`, id)
+	if err != nil {
+		return err
+	}
+	removed, _ := result.RowsAffected()
+	slog.Debug("Cleared selection", "collection_id", id, "removed", removed)
+	return nil
 }

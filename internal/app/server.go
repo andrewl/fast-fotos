@@ -1952,8 +1952,10 @@ func (s *Server) unselectPhotos(w http.ResponseWriter, r *http.Request) {
 // changeSelection parses submitted photo IDs and applies the supplied selection update.
 // Inputs: response writer, request, and database update callback; output: an HTTP status response.
 func (s *Server) changeSelection(w http.ResponseWriter, r *http.Request, change func(context.Context, []int64) error) {
-	ids := strings.TrimSpace(r.FormValue("ids"))
+	ids := selectionIDsParam(r)
+	slog.Debug("Selection change requested", "method", r.Method, "ids", ids)
 	if ids == "" {
+		slog.Debug("Selection change ignored: no IDs", "method", r.Method)
 		w.WriteHeader(http.StatusNoContent)
 		return
 	}
@@ -1968,7 +1970,23 @@ func (s *Server) changeSelection(w http.ResponseWriter, r *http.Request, change 
 		http.Error(w, "Could not update selection", http.StatusInternalServerError)
 		return
 	}
+	slog.Debug("Selection changed", "method", r.Method, "count", len(photoIDs), "photo_ids", photoIDs)
 	w.WriteHeader(http.StatusNoContent)
+}
+
+// selectionIDsParam returns the submitted "ids" value. Go's ParseForm ignores
+// request bodies for DELETE, so the body is parsed explicitly for that method.
+func selectionIDsParam(r *http.Request) string {
+	if r.Method == http.MethodDelete {
+		if body, err := io.ReadAll(io.LimitReader(r.Body, 1<<20)); err == nil {
+			if values, err := url.ParseQuery(string(body)); err == nil {
+				if ids := strings.TrimSpace(values.Get("ids")); ids != "" {
+					return ids
+				}
+			}
+		}
+	}
+	return strings.TrimSpace(r.FormValue("ids"))
 }
 
 // clearSelection empties the selected collection.
@@ -1983,6 +2001,7 @@ func (s *Server) removeSelectedGalleryPhotos(w http.ResponseWriter, r *http.Requ
 		http.Error(w, "Invalid photo selection", http.StatusBadRequest)
 		return
 	}
+	slog.Debug("Removing photos from selected gallery", "photo_ids", photoIDs)
 	if err := s.db.UnselectPhotos(r.Context(), photoIDs); err != nil {
 		slog.Error("Failed to remove photos from selected gallery", "error", err)
 		http.Error(w, "Could not remove photos from selected gallery", http.StatusInternalServerError)
@@ -1994,6 +2013,7 @@ func (s *Server) removeSelectedGalleryPhotos(w http.ResponseWriter, r *http.Requ
 // clearSelection removes every photo from the current user's persisted selection.
 // Inputs: the HTTP response writer and request; output: an HTTP status response.
 func (s *Server) clearSelection(w http.ResponseWriter, r *http.Request) {
+	slog.Debug("Clearing selection")
 	if err := s.db.ClearSelection(r.Context()); err != nil {
 		slog.Error("Failed to clear selection", "error", err)
 		http.Error(w, "Could not clear selection", http.StatusInternalServerError)

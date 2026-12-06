@@ -1071,3 +1071,38 @@ func TestDownloadGalleryZipIncludesRawFiles(t *testing.T) {
 		t.Fatalf("missing gallery status = %d", response.Code)
 	}
 }
+
+func TestUnselectViaDeleteBody(t *testing.T) {
+	ctx := context.Background()
+	db, err := OpenDB(ctx, filepath.Join(t.TempDir(), "test.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	now := time.Now().UTC()
+	if err := db.UpsertPhoto(ctx, PhotoRecord{Path: "a.jpg", TakenAt: now, IndexedAt: now, MediaType: "photo"}); err != nil {
+		t.Fatal(err)
+	}
+	var id int64
+	if err := db.sql.QueryRowContext(ctx, `SELECT id FROM photos WHERE path = 'a.jpg'`).Scan(&id); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.SelectPhotos(ctx, []int64{id}); err != nil {
+		t.Fatal(err)
+	}
+	server := &Server{db: db}
+	request := httptest.NewRequest(http.MethodDelete, "/selection", strings.NewReader("ids="+strconv.FormatInt(id, 10)))
+	request.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	response := httptest.NewRecorder()
+	server.unselectPhotos(response, request)
+	if response.Code != http.StatusNoContent {
+		t.Fatalf("status = %d", response.Code)
+	}
+	selected, err := db.SelectedPhotoIDs(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if selected[id] {
+		t.Fatal("photo remained selected after DELETE")
+	}
+}
