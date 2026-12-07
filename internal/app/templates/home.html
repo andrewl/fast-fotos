@@ -1,5 +1,15 @@
 {{define "home"}}{{template "base" .}}{{end}}
 {{define "content"}}
+<div class="mobile-navigation">
+  {{if .Months}}
+  <label for="mobile-month">Timeline</label>
+  <select id="mobile-month" data-navigation-select>
+    {{$found := false}}{{range .Months}}{{if eq .Key $.SelectedMonth}}{{$found = true}}{{end}}{{end}}
+    {{if not $found}}<option value="" selected>Select a month</option>{{end}}
+    {{range .Months}}<option value="{{timelinePath .Key}}"{{if eq .Key $.SelectedMonth}} selected{{end}}>{{monthLabel .Key}} ({{.Count}})</option>{{end}}
+  </select>
+  {{else}}<p>Your library is empty. Set <code>PHOTO_ROOT</code> and index it.</p>{{end}}
+</div>
 <aside>
   <h2>Timeline</h2>
   {{range .Months}}<a class="month{{if eq .Key $.SelectedMonth}} active{{end}}"{{if eq .Key $.SelectedMonth}} aria-current="page"{{end}} href="{{timelinePath .Key}}">{{monthLabel .Key}} <span>{{.Count}}</span></a>{{else}}

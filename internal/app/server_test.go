@@ -360,19 +360,18 @@ func TestDownloadMenuOnPhotoPages(t *testing.T) {
 			response := httptest.NewRecorder()
 			server.render(response, name, data)
 			body := response.Body.String()
-			_, menu, found := strings.Cut(body, `aria-label="Open download menu"`)
+			header, _, _ := strings.Cut(body, "</header>")
+			_, menu, found := strings.Cut(header, `aria-label="Open download menu"`)
 			if response.Code != http.StatusOK || !found {
-				t.Fatalf("status %d or missing download menu: %s", response.Code, body)
+				t.Fatalf("status %d or missing header download menu: %s", response.Code, body)
+			}
+			if !strings.Contains(header, `aria-label="Open selected menu"`) {
+				t.Error("missing header selected menu")
 			}
 			menu, _, _ = strings.Cut(menu, "</details>")
 			for _, label := range []string{"Download with raw files", "Download without raw files", "Download processed with raw files"} {
 				if !strings.Contains(menu, label) {
 					t.Errorf("missing %q", label)
-				}
-			}
-			if name == "collection" {
-				if strings.Contains(strings.Split(body, "</aside>")[0], "/download?") {
-					t.Errorf("gallery download links not moved from sidebar: %s", body)
 				}
 			}
 			prefix := "/download?ids=1%2c2&amp;"
@@ -391,14 +390,15 @@ func TestDownloadMenuOnPhotoPages(t *testing.T) {
 	response := httptest.NewRecorder()
 	server.render(response, "locations", PageData{Page: "locations", Selected: map[int64]bool{}})
 	body := response.Body.String()
-	_, cluster, found := strings.Cut(body, `id="cluster-photos"`)
-	if response.Code != http.StatusOK || !found || !strings.Contains(cluster, `aria-label="Open download menu"`) {
-		t.Errorf("map cluster missing download menu: %s", body)
+	header, rest, found := strings.Cut(body, "</header>")
+	if response.Code != http.StatusOK || !found || !strings.Contains(header, `aria-label="Open download menu"`) || strings.Contains(rest, `aria-label="Open download menu"`) {
+		t.Errorf("map download menu is not in the header: %s", body)
 	}
 	response = httptest.NewRecorder()
 	server.render(response, "home", PageData{Page: "home", Selected: map[int64]bool{}})
-	if strings.Contains(response.Body.String(), `aria-label="Open download menu"`) {
-		t.Error("empty photo page has a download menu")
+	header, _, _ = strings.Cut(response.Body.String(), "</header>")
+	if !strings.Contains(header, `aria-label="Open download menu"`) {
+		t.Error("empty photo page missing header download menu")
 	}
 }
 

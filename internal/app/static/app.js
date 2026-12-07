@@ -3,12 +3,21 @@ document.body.addEventListener('htmx:configRequest', function(evt) {
     console.log(evt);
 });
 
-// Enables the selection-dependent buttons only while at least one photo is checked.
-// Input: none; output: none (updates the page).
+function pagePhotoInputs() {
+  return Array.from(document.querySelectorAll("[data-photo-selection]"))
+    .filter((input) => !input.closest("[hidden]"));
+}
+
+// Enables photo actions for the current page and selection-dependent buttons for checked photos.
 function updateActionMenu() {
-  const selectedCount = document.querySelectorAll("[data-photo-selection]:checked").length;
+  const inputs = pagePhotoInputs();
+  const selectedCount = inputs.filter((input) => input.checked).length;
   document.querySelectorAll("[data-requires-selection]").forEach((button) => {
     button.disabled = selectedCount === 0;
+  });
+  document.querySelectorAll("[data-photo-action-menu]").forEach((menu) => {
+    menu.querySelector("summary").setAttribute("aria-disabled", String(inputs.length === 0));
+    if (inputs.length === 0) menu.open = false;
   });
 }
 
@@ -44,7 +53,7 @@ function persistSelection(ids, selected) {
 // Input: whether visible photos should be selected; output: none.
 function setPageSelection(selected) {
   const ids = [];
-  document.querySelectorAll("[data-photo-selection]").forEach((input) => {
+  pagePhotoInputs().forEach((input) => {
     const id = String(input.value).trim();
     if (/^\d+$/.test(id) && input.checked !== selected) ids.push(id);
     input.checked = selected;
@@ -100,10 +109,13 @@ document.addEventListener("DOMContentLoaded", () => {
 });
 
 document.addEventListener("click", (event) => {
+  if (event.target.closest('[data-photo-action-menu] summary[aria-disabled="true"]')) {
+    event.preventDefault();
+    return;
+  }
   const download = event.target.closest("[data-download-page]");
   if (download) {
-    const container = download.closest("#gallery, #cluster-photos") || document;
-    const ids = Array.from(container.querySelectorAll("[data-photo-selection]"), (input) => input.value);
+    const ids = pagePhotoInputs().map((input) => input.value);
     if (ids.length === 0) {
       event.preventDefault();
     } else {
@@ -113,6 +125,8 @@ document.addEventListener("click", (event) => {
     }
   }
 });
+
+document.addEventListener("htmx:afterSwap", updateActionMenu);
 
 document.addEventListener("click", (event) => {
   const month = event.target.closest(".month");
@@ -728,12 +742,14 @@ function initialisePhotoMap() {
           });
           element.hidden = true;
           clusterPhotosPanel.hidden = false;
+          updateActionMenu();
           window.history.pushState({clusterURL}, "", clusterURL);
         }
 
         document.querySelector("#cluster-photos-back")?.addEventListener("click", () => {
           clusterPhotosPanel.hidden = true;
           element.hidden = false;
+          updateActionMenu();
           window.history.pushState({}, "", mapReturnURL);
           map.resize();
           loadPoints();
@@ -804,6 +820,12 @@ if (document.readyState === "loading") {
 }
 
 window.addEventListener("load", initialisePhotoMap);
+
+document.querySelectorAll("[data-navigation-select]").forEach((select) => {
+  select.addEventListener("change", () => {
+    if (select.value) window.location.assign(select.value);
+  });
+});
 
 (() => {
   // Initializes the responsive sidebar toggle when the page contains a sidebar.

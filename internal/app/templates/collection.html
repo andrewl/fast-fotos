@@ -1,5 +1,14 @@
 {{define "collection"}}{{template "base" .}}{{end}}
 {{define "content"}}
+<div class="mobile-navigation">
+  {{if .Collections}}
+  <label for="mobile-gallery">Galleries</label>
+  <select id="mobile-gallery" data-navigation-select>
+    {{if not .Collection}}<option value="" selected>Select a gallery</option>{{end}}
+    {{range .Collections}}<option value="/galleries/{{.ID}}"{{if and $.Collection (eq .ID $.Collection.ID)}} selected{{end}}>{{.Name}} ({{.Count}})</option>{{end}}
+  </select>
+  {{else}}<p>No galleries yet.</p>{{end}}
+</div>
 <aside>
   <h2>Galleries</h2>
   {{range .Collections}}
