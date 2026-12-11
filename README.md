@@ -89,6 +89,9 @@ are included unchanged. JPEGs are re-encoded and PNGs are converted to 8-bit;
 PNG metadata is not retained. Successfully processed filenames have a `-processed`
 suffix. The source files are never modified. Downloads containing just one file
 are sent directly; multiple files are packaged as a ZIP.
+Processing is limited to images of at most 120 megapixels and files of at most
+128 MiB; larger files are included unchanged. Large images can require substantial
+memory and processing time.
 
 The Compose image also provisions ONNX Runtime 1.29.0 and the offline object-detection runtime and
 YOLOv11 Small model into the persistent `fast-fotos-models` volume. Set

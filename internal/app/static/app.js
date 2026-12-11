@@ -33,6 +33,18 @@ function toggleOne(id) {
   updateActionMenu();
 }
 
+function showSelectionError(error) {
+  console.error("Could not save selection", error);
+  const message = document.getElementById("selection-error");
+  if (message) message.hidden = false;
+}
+
+document.addEventListener("click", (event) => {
+  if (event.target.closest("[data-dismiss-selection-error]")) {
+    document.getElementById("selection-error").hidden = true;
+  }
+});
+
 // Persists photo IDs as selected or unselected in the server-side selection.
 // Inputs: photo ID strings and the desired selected state; output: none.
 function persistSelection(ids, selected) {
@@ -43,9 +55,9 @@ function persistSelection(ids, selected) {
   console.debug("[selection] persist", method, validIDs);
   fetch("/selection", { method, body }).then((response) => {
     console.debug("[selection] persisted", method, validIDs, response.status);
-    if (!response.ok) console.error("Selection request failed", method, response.status);
+    if (!response.ok) throw new Error(`Selection request failed: ${response.status}`);
   }).catch((error) => {
-    console.error("Could not save selection", error);
+    showSelectionError(error);
   });
 }
 
@@ -85,8 +97,9 @@ function clearSelection() {
   console.debug("[selection] clear all");
   fetch("/selection/clear", { method: "POST" }).then((response) => {
     console.debug("[selection] cleared", response.status);
+    if (!response.ok) throw new Error(`Clear selection failed: ${response.status}`);
   }).catch((error) => {
-    console.error("Could not clear selection", error);
+    showSelectionError(error);
   });
   updateActionMenu();
 }
@@ -215,7 +228,6 @@ function showPhotoPreviewData(data, clusterPhotos) {
   const sourceCheckbox = document.querySelector(`.photo-preview-trigger[data-photo-id="${preview.dataset.photoId}"]`)?.closest(".photo")?.querySelector("input");
   const checkbox = document.querySelector("#photo-viewer-checkbox");
   checkbox.checked = sourceCheckbox?.checked || false;
-  updatePreviewSelection();
   preview.hidden = false;
 }
 

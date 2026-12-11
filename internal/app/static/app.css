@@ -36,6 +36,9 @@
 .action-menu-panel a { background: #d9f16b; border-radius: .4rem; color: #182000; font-size: .9rem; font-weight: 650; padding: .55rem .8rem; text-decoration: none; }
 .image-info .image-action { background: #2c2e33; border-radius: .4rem; color: #f6f6f7; display: inline-block; font-size: .75rem; font-weight: 650; padding: .25rem .45rem; text-decoration: none; }
 .action-menu summary[aria-disabled="true"] { cursor: not-allowed; opacity: .5; }
+.selection-error { align-items: center; background: #482123; border: 1px solid #ff9a9a; border-radius: .4rem; bottom: 1rem; color: #fff; display: flex; gap: 1rem; left: 1rem; max-width: calc(100vw - 2rem); padding: .75rem; position: fixed; z-index: 1100; }
+.selection-error[hidden] { display: none; }
+.selection-error button { background: #fff; flex-shrink: 0; }
 .mobile-navigation { display: none; }
 @media (max-width: 700px) {
   header { flex-wrap: wrap; }

@@ -4,11 +4,14 @@ import (
 	"archive/zip"
 	"bytes"
 	"context"
+	"encoding/binary"
+	"hash/crc32"
 	"image"
 	"image/color"
 	"image/jpeg"
 	"image/png"
 	"io"
+	"math"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -67,6 +70,104 @@ func TestSharpenAndVignette(t *testing.T) {
 	cancel()
 	if err := sharpenAndVignette(ctx, img); err != context.Canceled {
 		t.Fatalf("cancelled processing returned %v", err)
+	}
+}
+
+func TestSharpenAndVignetteMatchesFullBlur(t *testing.T) {
+	for _, size := range []image.Point{{1, 1}, {1, 15}, {15, 1}, {2, 3}, {5, 7}, {17, 21}} {
+		t.Run(size.String(), func(t *testing.T) {
+			img := image.NewNRGBA(image.Rectangle{Max: size})
+			for i := range img.Pix {
+				img.Pix[i] = byte((i*37 + i/7) % 256)
+			}
+			want := image.NewNRGBA(img.Bounds())
+			copy(want.Pix, img.Pix)
+			sharpenAndVignetteFullBlur(want)
+			if err := sharpenAndVignette(context.Background(), img); err != nil {
+				t.Fatal(err)
+			}
+			if !bytes.Equal(img.Pix, want.Pix) {
+				t.Fatal("row-buffered processing differs from full-image blur")
+			}
+		})
+	}
+}
+
+func sharpenAndVignetteFullBlur(img *image.NRGBA) {
+	w, h := img.Rect.Dx(), img.Rect.Dy()
+	const radius, sigma, amount = 4, 1.2, 0.5
+	var kernel [2*radius + 1]float32
+	var total float32
+	for i := range kernel {
+		d := float64(i - radius)
+		kernel[i] = float32(math.Exp(-d * d / (2 * sigma * sigma)))
+		total += kernel[i]
+	}
+	for i := range kernel {
+		kernel[i] /= total
+	}
+	blur := make([]float32, w*h*3)
+	for y := 0; y < h; y++ {
+		for x := 0; x < w; x++ {
+			for k, weight := range kernel {
+				p := y*img.Stride + min(w-1, max(0, x+k-radius))*4
+				for c := 0; c < 3; c++ {
+					blur[(y*w+x)*3+c] += weight * float32(img.Pix[p+c])
+				}
+			}
+		}
+	}
+	for y := 0; y < h; y++ {
+		for x := 0; x < w; x++ {
+			dx, dy := 0.0, 0.0
+			if w > 1 {
+				dx = 2*float64(x)/float64(w-1) - 1
+			}
+			if h > 1 {
+				dy = 2*float64(y)/float64(h-1) - 1
+			}
+			r2 := (dx*dx + dy*dy) / 2
+			factor := float32(1 - 0.1*r2*math.Sqrt(r2))
+			p := y*img.Stride + x*4
+			for c := 0; c < 3; c++ {
+				var smoothed float32
+				for k, weight := range kernel {
+					yy := min(h-1, max(0, y+k-radius))
+					smoothed += weight * blur[(yy*w+x)*3+c]
+				}
+				value := float32(img.Pix[p+c])
+				img.Pix[p+c] = byte(min(255, max(0, (value+amount*(value-smoothed))*factor)) + 0.5)
+			}
+		}
+	}
+}
+
+func TestEnhancePhotoPixelLimit(t *testing.T) {
+	var encoded bytes.Buffer
+	if err := png.Encode(&encoded, image.NewNRGBA(image.Rect(0, 0, 1, 1))); err != nil {
+		t.Fatal(err)
+	}
+	for _, tt := range []struct {
+		width, height uint32
+		allowed       bool
+	}{
+		{8000, 5001, true},
+		{12000, 10000, true},
+		{12001, 10000, false},
+	} {
+		data := bytes.Clone(encoded.Bytes())
+		binary.BigEndian.PutUint32(data[16:20], tt.width)
+		binary.BigEndian.PutUint32(data[20:24], tt.height)
+		binary.BigEndian.PutUint32(data[29:33], crc32.ChecksumIEEE(data[12:29]))
+		ctx, cancel := context.WithCancel(context.Background())
+		cancel()
+		_, err := enhancePhoto(ctx, data)
+		if tt.allowed && err != context.Canceled {
+			t.Errorf("%dx%d: got %v, want cancellation after size check", tt.width, tt.height, err)
+		}
+		if !tt.allowed && (err == nil || !strings.Contains(err.Error(), "image too large to process")) {
+			t.Errorf("%dx%d: got %v, want size error", tt.width, tt.height, err)
+		}
 	}
 }
 

@@ -36,6 +36,10 @@
       {{template "download-menu" .}}
     </div>
   </header>
+  <div id="selection-error" class="selection-error" role="alert" hidden>
+    <span>Could not save your selection. Reload the page to check the saved selection and try again.</span>
+    <button type="button" aria-label="Dismiss selection error" data-dismiss-selection-error>Dismiss</button>
+  </div>
   <main>{{template "content" .}}</main>
   <dialog id="add-to-gallery-dialog">
     <form id="add-to-gallery-form" method="post" action="/gallery">

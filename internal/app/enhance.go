@@ -21,8 +21,12 @@ func enhancePhoto(ctx context.Context, data []byte) ([]byte, error) {
 	if format != "jpeg" && format != "png" {
 		return nil, fmt.Errorf("unsupported image format %q", format)
 	}
-	if config.Width <= 0 || config.Height <= 0 || int64(config.Width)*int64(config.Height) > 40_000_000 {
-		return nil, fmt.Errorf("image too large to process")
+	const maxPixels = 120_000_000
+	if config.Width <= 0 || config.Height <= 0 || int64(config.Width) > maxPixels/int64(config.Height) {
+		return nil, fmt.Errorf("image too large to process: %dx%d (maximum %d pixels)", config.Width, config.Height, maxPixels)
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, err
 	}
 	src, _, err := image.Decode(bytes.NewReader(data))
 	if err != nil {
@@ -116,23 +120,26 @@ func sharpenAndVignette(ctx context.Context, img *image.NRGBA) error {
 	for i := range kernel {
 		kernel[i] /= total
 	}
-	blur := make([]float32, w*h*3)
+	// Keep only the horizontally blurred rows needed for the vertical pass.
+	const rows = 2*radius + 1
+	blur := make([]float32, w*min(h, rows)*3)
+	nextRow := 0
 	for y := 0; y < h; y++ {
 		if err := ctx.Err(); err != nil {
 			return err
 		}
-		for x := 0; x < w; x++ {
-			for k, weight := range kernel {
-				p := y*img.Stride + min(w-1, max(0, x+k-radius))*4
-				for c := 0; c < 3; c++ {
-					blur[(y*w+x)*3+c] += weight * float32(img.Pix[p+c])
+		for nextRow < h && nextRow <= y+radius {
+			row := blur[(nextRow%rows)*w*3 : (nextRow%rows+1)*w*3]
+			clear(row)
+			for x := 0; x < w; x++ {
+				for k, weight := range kernel {
+					p := nextRow*img.Stride + min(w-1, max(0, x+k-radius))*4
+					for c := 0; c < 3; c++ {
+						row[x*3+c] += weight * float32(img.Pix[p+c])
+					}
 				}
 			}
-		}
-	}
-	for y := 0; y < h; y++ {
-		if err := ctx.Err(); err != nil {
-			return err
+			nextRow++
 		}
 		dy := 0.0
 		if h > 1 {
@@ -150,7 +157,7 @@ func sharpenAndVignette(ctx context.Context, img *image.NRGBA) error {
 				var smoothed float32
 				for k, weight := range kernel {
 					yy := min(h-1, max(0, y+k-radius))
-					smoothed += weight * blur[(yy*w+x)*3+c]
+					smoothed += weight * blur[((yy%rows)*w+x)*3+c]
 				}
 				value := float32(img.Pix[p+c])
 				img.Pix[p+c] = byte(min(255, max(0, (value+amount*(value-smoothed))*factor)) + 0.5)

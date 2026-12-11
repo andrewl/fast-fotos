@@ -15,6 +15,70 @@ import (
 	"time"
 )
 
+func TestQueryIndexesMigratedAndUsed(t *testing.T) {
+	ctx := context.Background()
+	path := filepath.Join(t.TempDir(), "indexes.db")
+	db, err := OpenDB(ctx, path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	tests := []struct {
+		index, query string
+		args         []any
+	}{
+		{"collection_photos_photo_idx", `SELECT collection_id FROM collection_photos WHERE photo_id = ?`, []any{1}},
+		{"photos_settlement_idx", `SELECT id FROM photos WHERE settlement = ?`, []any{"Bath"}},
+		{"photos_region_idx", `SELECT id FROM photos WHERE region = ?`, []any{"Somerset"}},
+		{"photos_pending_detection_idx", `SELECT id, path, thumbnail FROM photos WHERE objects_detected_at IS NULL AND id > ? ORDER BY id LIMIT ?`, []any{0, 10}},
+		{"photos_pending_quality_idx", `SELECT id, path, thumbnail FROM photos WHERE quality_assessed_at IS NULL AND id > ? ORDER BY id LIMIT ?`, []any{0, 10}},
+		{"photos_extracted_taken_idx", `SELECT source.id FROM photos AS target JOIN photos AS source
+			ON source.id <> target.id AND source.location_source = 'extracted'
+			AND source.location IS NOT NULL AND source.location <> ''
+			AND source.latitude IS NOT NULL AND source.longitude IS NOT NULL AND source.latitude <> 0 AND source.longitude <> 0
+			AND source.taken_at BETWEEN strftime('%Y-%m-%d %H:%M:%f000', target.taken_at, '-1 hour')
+				AND strftime('%Y-%m-%d %H:%M:%f000', target.taken_at, '+1 hour')
+			WHERE (target.location IS NULL OR target.location = '' OR target.latitude IS NULL OR target.longitude IS NULL
+				OR target.latitude = 0 OR target.longitude = 0) AND target.location_source IS NOT 'extracted'`, nil},
+	}
+	for _, tt := range tests {
+		if _, err := db.sql.ExecContext(ctx, "DROP INDEX "+tt.index); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := db.Close(); err != nil {
+		t.Fatal(err)
+	}
+	db, err = OpenDB(ctx, path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	for _, tt := range tests {
+		t.Run(tt.index, func(t *testing.T) {
+			rows, err := db.sql.QueryContext(ctx, "EXPLAIN QUERY PLAN "+tt.query, tt.args...)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer rows.Close()
+			var plan strings.Builder
+			for rows.Next() {
+				var id, parent, unused int
+				var detail string
+				if err := rows.Scan(&id, &parent, &unused, &detail); err != nil {
+					t.Fatal(err)
+				}
+				plan.WriteString(detail)
+			}
+			if err := rows.Err(); err != nil {
+				t.Fatal(err)
+			}
+			if !strings.Contains(plan.String(), tt.index) {
+				t.Errorf("query plan does not use %s: %s", tt.index, plan.String())
+			}
+		})
+	}
+}
+
 func TestSQLDebugLogging(t *testing.T) {
 	var output bytes.Buffer
 	previous := slog.Default()

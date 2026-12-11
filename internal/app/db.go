@@ -144,7 +144,13 @@ func (d *DB) migrate(ctx context.Context) error {
 		`CREATE INDEX IF NOT EXISTS photos_location_idx ON photos (latitude, longitude)
 			WHERE latitude IS NOT NULL AND longitude IS NOT NULL`,
 		`CREATE INDEX IF NOT EXISTS photos_media_type_idx ON photos (media_type)`,
-		`CREATE INDEX IF NOT EXISTS photos_day_of_year ON photos (day_of_year)`}
+		`CREATE INDEX IF NOT EXISTS photos_day_of_year ON photos (day_of_year)`,
+		`CREATE INDEX IF NOT EXISTS collection_photos_photo_idx ON collection_photos (photo_id, collection_id)`,
+		`CREATE INDEX IF NOT EXISTS photos_settlement_idx ON photos (settlement) WHERE settlement IS NOT NULL`,
+		`CREATE INDEX IF NOT EXISTS photos_region_idx ON photos (region) WHERE region IS NOT NULL`,
+		`CREATE INDEX IF NOT EXISTS photos_extracted_taken_idx ON photos (location_source, taken_at)
+			WHERE location_source = 'extracted' AND location IS NOT NULL AND location <> ''
+			AND latitude IS NOT NULL AND longitude IS NOT NULL AND latitude <> 0 AND longitude <> 0`}
 	for _, statement := range schema {
 		if _, err := d.sql.ExecContext(ctx, statement); err != nil {
 			slog.Error("migrate database", "error", err)
@@ -169,6 +175,14 @@ func (d *DB) migrate(ctx context.Context) error {
 	} {
 		if err := d.addColumnIfMissing(ctx, "photos", column.name, column.definition); err != nil {
 			return err
+		}
+	}
+	for _, statement := range []string{
+		`CREATE INDEX IF NOT EXISTS photos_pending_detection_idx ON photos (id) WHERE objects_detected_at IS NULL`,
+		`CREATE INDEX IF NOT EXISTS photos_pending_quality_idx ON photos (id) WHERE quality_assessed_at IS NULL`,
+	} {
+		if _, err := d.sql.ExecContext(ctx, statement); err != nil {
+			return fmt.Errorf("migrate database: %w", err)
 		}
 	}
 	if err := d.addColumnIfMissing(ctx, "photos", "x", "REAL"); err != nil {
@@ -676,8 +690,10 @@ func (d *DB) SetQualityMetrics(ctx context.Context, id int64, m *quality.Metrics
 }
 
 // DeriveNearbyLocations populates location data for un-geotagged photos taken within 1 hour of a geotagged photo.
+// Matches are found with a read-only query and written in short transactions so the
+// database stays available to other requests, such as selections, while indexing.
 func (d *DB) DeriveNearbyLocations(ctx context.Context) error {
-	_, err := d.sql.ExecContext(ctx, `
+	rows, err := d.sql.QueryContext(ctx, `
 		WITH ranked_sources AS (
 			SELECT target.id AS target_id,
 				source.latitude, source.longitude, source.location,
@@ -700,14 +716,49 @@ func (d *DB) DeriveNearbyLocations(ctx context.Context) error {
 					OR target.latitude = 0 OR target.longitude = 0)
 				AND target.location_source IS NOT 'extracted'
 		)
-		UPDATE photos AS target
-		SET latitude = source.latitude, longitude = source.longitude,
-			location = source.location, location_source = 'derived',
-			settlement = source.settlement, region = source.region, country = source.country
-		FROM ranked_sources AS source
-		WHERE source.rn = 1 AND source.target_id = target.id`)
+		SELECT target_id, latitude, longitude, location, settlement, region, country
+		FROM ranked_sources WHERE rn = 1`)
 	if err != nil {
 		return err
+	}
+	type derived struct {
+		id                          int64
+		latitude, longitude         float64
+		location                    string
+		settlement, region, country sql.NullString
+	}
+	var updates []derived
+	for rows.Next() {
+		var u derived
+		if err := rows.Scan(&u.id, &u.latitude, &u.longitude, &u.location, &u.settlement, &u.region, &u.country); err != nil {
+			rows.Close()
+			return err
+		}
+		updates = append(updates, u)
+	}
+	if err := rows.Close(); err != nil {
+		return err
+	}
+	if err := rows.Err(); err != nil {
+		return err
+	}
+	const batchSize = 200
+	for start := 0; start < len(updates); start += batchSize {
+		tx, err := d.sql.BeginTx(ctx, nil)
+		if err != nil {
+			return err
+		}
+		for _, u := range updates[start:min(start+batchSize, len(updates))] {
+			if _, err := tx.ExecContext(ctx, `UPDATE photos SET latitude = ?, longitude = ?, location = ?,
+				location_source = 'derived', settlement = ?, region = ?, country = ? WHERE id = ?`,
+				u.latitude, u.longitude, u.location, u.settlement, u.region, u.country, u.id); err != nil {
+				tx.Rollback()
+				return err
+			}
+		}
+		if err := tx.Commit(); err != nil {
+			return err
+		}
 	}
 	return d.populateMercatorCoordinates(ctx)
 }

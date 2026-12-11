@@ -19,6 +19,47 @@ test("a photo selected on the timeline appears on /selected", async ({ page }) =
   await expect(photos.first()).toContainText("9 Feb 2025");
 });
 
+test("selection errors are visible and dismissible", async ({ page }) => {
+  await page.goto("/timeline/2025/02");
+  await page.route("**/selection", (route) => route.fulfill({ status: 500, body: "database is locked" }));
+  await page.locator("#gallery [data-photo-selection]").first().check();
+  const error = page.getByRole("alert").filter({ hasText: "Could not save your selection" });
+  await expect(error).toBeVisible();
+  await expect(error).toContainText("Reload the page");
+  await error.getByRole("button", { name: "Dismiss selection error" }).click();
+  await expect(error).toBeHidden();
+});
+
+test("network errors while selecting all are reported", async ({ page }) => {
+  await page.goto("/timeline/2025/02");
+  await page.route("**/selection", (route) => route.abort());
+  await page.getByLabel("Open selected menu").click();
+  await page.getByRole("button", { name: "Select all on page", exact: true }).click();
+  await expect(page.getByRole("alert").filter({ hasText: "Could not save your selection" })).toBeVisible();
+});
+
+test("clear selection reports unsuccessful responses", async ({ page }) => {
+  await select9Feb2025(page);
+  await page.goto("/selected");
+  await page.route("**/selection/clear", (route) => route.fulfill({ status: 500 }));
+  await page.getByRole("button", { name: "Clear all selected" }).click();
+  await expect(page.getByRole("alert").filter({ hasText: "Could not save your selection" })).toBeVisible();
+});
+
+test("opening a photo preview does not save its selection", async ({ page }) => {
+  await page.goto("/timeline/2025/02");
+  let requests = 0;
+  await page.route("**/selection", (route) => {
+    requests++;
+    return route.fulfill({ status: 500 });
+  });
+  await page.evaluate(() => showPhotoPreview(document.querySelector(".photo-preview-trigger")));
+  await expect(page.locator("#photo-viewer")).toBeVisible();
+  expect(requests).toBe(0);
+  await page.locator("#photo-viewer-checkbox").check();
+  await expect(page.getByRole("alert").filter({ hasText: "Could not save your selection" })).toBeVisible();
+});
+
 test("selected photos can be added to a new gallery listed on /galleries", async ({ page }) => {
   const name = `gallery-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
   await select9Feb2025(page);
