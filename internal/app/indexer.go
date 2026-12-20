@@ -163,7 +163,7 @@ func (s *Server) indexPhoto(ctx context.Context, fullPath string, indexStartedAt
 		return err
 	}
 	slog.Info("indexing %s", relativePath, relativePath)
-	isVideo := videoExtensions[strings.ToLower(filepath.Ext(fullPath))]
+	isVideo := videoMIMEType(fullPath) != ""
 
 	rawRelativePath := ""
 	var takenAt time.Time
@@ -251,7 +251,7 @@ func photoPathsModifiedSince(root string, modifiedSince *time.Time) ([]string, e
 			return walkErr
 		}
 		ext := strings.ToLower(filepath.Ext(entry.Name()))
-		if entry.IsDir() || !(photoExtensions[ext] || videoExtensions[ext]) {
+		if entry.IsDir() || !(photoExtensions[ext] || videoExtensions[ext] != "") {
 			return nil
 		}
 		info, err := entry.Info()

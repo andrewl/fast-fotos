@@ -74,7 +74,7 @@
   <!-- if this is a video then we need to use a video tag instead of an img tag -->
   {{if eq .Photo.MediaType "video" }}
     <video controls>
-      <source src="/photos/{{.Photo.ID}}" type="video/mp4">
+      <source src="/photos/{{.Photo.ID}}"{{with videoMIMEType .Photo.Path}} type="{{.}}"{{end}}>
       Your browser does not support the video tag.
     </video>
   {{else}}

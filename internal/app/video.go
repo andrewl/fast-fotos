@@ -6,16 +6,22 @@ import (
 	"encoding/json"
 	"fmt"
 	"os/exec"
+	"path/filepath"
 	"regexp"
 	"strconv"
 	"strings"
 	"time"
 )
 
-var videoExtensions = map[string]bool{
-	".3gp": true, ".avi": true, ".flv": true, ".m4v": true, ".mkv": true,
-	".mov": true, ".mp4": true, ".mpeg": true, ".mpg": true, ".mts": true,
-	".webm": true, ".wmv": true,
+var videoExtensions = map[string]string{
+	".3gp": "video/3gpp", ".avi": "video/x-msvideo", ".flv": "video/x-flv",
+	".m4v": "video/mp4", ".mkv": "video/x-matroska", ".mov": "video/quicktime",
+	".mp4": "video/mp4", ".mpeg": "video/mpeg", ".mpg": "video/mpeg",
+	".mts": "video/mp2t", ".webm": "video/webm", ".wmv": "video/x-ms-wmv",
+}
+
+func videoMIMEType(path string) string {
+	return videoExtensions[strings.ToLower(filepath.Ext(path))]
 }
 
 // iso6709Pattern matches ISO 6709 geographic coordinate strings such as "+40.6892-074.0445/" embedded in video metadata.

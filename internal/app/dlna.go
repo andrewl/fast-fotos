@@ -546,7 +546,10 @@ func dlnaItemDIDL(s *Server, photo Photo, parentID string) string {
 	thumbnailURL := "http://" + address + "/dlna/thumbnail/" + strconv.FormatInt(photo.ID, 10)
 	mime := "image/jpeg"
 	if photo.IsVideo() {
-		mime = "video/mp4"
+		mime = videoMIMEType(photo.Path)
+		if mime == "" {
+			mime = "application/octet-stream"
+		}
 	} else {
 		extension := strings.ToLower(filepath.Ext(photo.Path))
 		switch extension {
@@ -654,8 +657,7 @@ func (s *Server) dlnaResource(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	extension := strings.ToLower(filepath.Ext(resolved))
-	if extension != ".gif" && extension != ".mp4" && extension != ".m4v" &&
-		extension != ".mov" && extension != ".mkv" {
+	if extension != ".gif" && !photo.IsVideo() && videoMIMEType(resolved) == "" {
 		resized, resizedMime, changed, err := scaleDLNAImage(resolved)
 		if err != nil {
 			slog.Error("resize DLNA image", "path", resolved, "error", err)
@@ -677,12 +679,11 @@ func (s *Server) dlnaResource(w http.ResponseWriter, r *http.Request) {
 		mime = "image/webp"
 	case ".tif", ".tiff":
 		mime = "image/tiff"
-	case ".mp4", ".m4v":
-		mime = "video/mp4"
-	case ".mov":
-		mime = "video/quicktime"
-	case ".mkv":
-		mime = "video/x-matroska"
+	}
+	if videoType := videoMIMEType(resolved); videoType != "" {
+		mime = videoType
+	} else if photo.IsVideo() {
+		mime = "application/octet-stream"
 	}
 	w.Header().Set("Content-Type", mime)
 	http.ServeFile(w, r, resolved)

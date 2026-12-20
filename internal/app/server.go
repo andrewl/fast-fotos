@@ -2262,6 +2262,9 @@ func (s *Server) photoFile(w http.ResponseWriter, r *http.Request) {
 		http.NotFound(w, r)
 		return
 	}
+	if contentType := videoMIMEType(path); contentType != "" {
+		w.Header().Set("Content-Type", contentType)
+	}
 	http.ServeFile(w, r, filepath.Join(s.config.PhotoRoot, path))
 }
 
@@ -2780,6 +2783,7 @@ func parseTemplates() (map[string]*template.Template, error) {
 		"qualityBand":      qualityBandName,
 		"deref":            func(v *float64) float64 { return *v },
 		"imagePath":        imagePath,
+		"videoMIMEType":    videoMIMEType,
 		"photoIDs": func(photos []Photo) string {
 			ids := make([]string, len(photos))
 			for i, photo := range photos {
