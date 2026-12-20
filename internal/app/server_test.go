@@ -92,7 +92,8 @@ func TestSelectedGalleryRoutes(t *testing.T) {
 	}
 	response = httptest.NewRecorder()
 	routes.ServeHTTP(response, httptest.NewRequest(http.MethodGet, "/selected/photo/1", nil))
-	if !strings.Contains(response.Body.String(), `href="/selected"`) || !strings.Contains(response.Body.String(), `href="/selected/photo/1/map"`) {
+	if !strings.Contains(response.Body.String(), `hx-get="/selected">Back to Selected photos`) ||
+		!strings.Contains(response.Body.String(), `hx-get="/selected/photo/1/map">View on map`) {
 		t.Fatalf("selected photo lost its navigation context: %s", response.Body.String())
 	}
 	for _, path := range []string{"/selected/map", "/selected/photo/1/map"} {
