@@ -26,7 +26,7 @@ func TestQueryIndexesMigratedAndUsed(t *testing.T) {
 		index, query string
 		args         []any
 	}{
-		{"collection_photos_photo_idx", `SELECT collection_id FROM collection_photos WHERE photo_id = ?`, []any{1}},
+		{"collection_photos_path_idx", `SELECT collection_id FROM collection_photos WHERE photo_path = ?`, []any{"photo.jpg"}},
 		{"photos_settlement_idx", `SELECT id FROM photos WHERE settlement = ?`, []any{"Bath"}},
 		{"photos_region_idx", `SELECT id FROM photos WHERE region = ?`, []any{"Somerset"}},
 		{"photos_pending_detection_idx", `SELECT id, path, thumbnail FROM photos WHERE objects_detected_at IS NULL AND id > ? ORDER BY id LIMIT ?`, []any{0, 10}},
@@ -246,7 +246,7 @@ func TestSelectedCollectionMigration(t *testing.T) {
 				if _, err := tx.ExecContext(ctx, `INSERT INTO collections (id, name) VALUES (0, 'occupied')`); err != nil {
 					t.Fatal(err)
 				}
-				if _, err := tx.ExecContext(ctx, `INSERT INTO collection_photos (collection_id, photo_id) VALUES (0, 2)`); err != nil {
+				if _, err := tx.ExecContext(ctx, `INSERT INTO collection_photos (collection_id, photo_path) SELECT 0, path FROM photos WHERE id = 2`); err != nil {
 					t.Fatal(err)
 				}
 			}

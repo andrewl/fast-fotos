@@ -112,6 +112,7 @@ type Photo struct {
 	Exposure        *float64
 	Contrast        *float64
 	Brisque         *float64
+	Missing         bool
 }
 
 // IsVideo reports whether the photo record represents a video file rather than a still image.

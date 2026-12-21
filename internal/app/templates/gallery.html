@@ -18,7 +18,7 @@
 </details>
 {{end}}{{end}}
 <div class="grid">
-  {{range .Photos}}<div class="photo"><input data-photo-selection type="checkbox" value="{{.ID}}"{{if index $.Selected .ID}} checked{{end}} aria-label="Select {{.Path}}"><a class="photo-preview-trigger" href="{{imagePath .ID $.ReturnURL}}" data-photo-id="{{.ID}}" data-photo-path="{{.Path}}" data-photo-taken-at="{{photoTakenAt .TakenAt}}" data-photo-location="{{.Location}}" aria-label="View {{.Path}} larger"><img src="/thumbnails/{{.ID}}" alt="" loading="lazy"></a><span>{{photoTakenAt .TakenAt}}</span></div>
+  {{range .Photos}}<div class="photo"><input data-photo-selection type="checkbox" value="{{.ID}}"{{if index $.Selected .ID}} checked{{end}} aria-label="Select {{.Path}}">{{if .Missing}}<img src="/thumbnails/{{.ID}}" alt=""><span>Unavailable: {{.Path}}</span>{{if $.Collection}}<button type="button" hx-delete="/gallery/?gallery_id={{$.Collection.ID}}&amp;ids={{.ID}}">Remove unavailable photo</button>{{end}}{{else}}<a class="photo-preview-trigger" href="{{imagePath .ID $.ReturnURL}}" data-photo-id="{{.ID}}" data-photo-path="{{.Path}}" data-photo-taken-at="{{photoTakenAt .TakenAt}}" data-photo-location="{{.Location}}" aria-label="View {{.Path}} larger"><img src="/thumbnails/{{.ID}}" alt="" loading="lazy"></a><span>{{photoTakenAt .TakenAt}}</span>{{end}}</div>
 {{else}}<p>No photos found</p>{{end}}
 </div>
 {{end}}

@@ -76,6 +76,16 @@ Selections are stored in the reserved selected gallery at `/selected` (gallery I
 `0`) in SQLite, so they remain available across views and application restarts.
 Use **Clear selection** to remove them.
 
+Indexing hashes supported files to detect unambiguous moves and retain gallery
+memberships. Identical copies are kept separate; ambiguous matches remain
+unavailable in galleries rather than being guessed. A missing file restored to
+its original path becomes available again on indexing. If a file is both moved
+and edited between scans, it cannot be matched automatically.
+
+Existing libraries need one successful index after upgrading to establish hashes
+before moves can be detected. Indexing reads every supported file to calculate
+hashes, which can take significant time for large libraries and videos.
+
 Each image has a dedicated `/image/<id>` page. It shows metadata in the left panel
 and the full image in the main panel. Image links retain their source collection, so
 Escape returns to it and Page Up/Page Down navigate to the previous or next photo.
@@ -197,7 +207,6 @@ TODO
 - new search criteria - media type, video length, orientation, min height or width
 - create 'default' 'selected' collection - cannot be deleted.
 - hide/unhide left panel
-- reindex all should remove photos which don't exist
 - better thumbnails option
 - geocode option
 - logging some things (eg indexing) to a db table which can be purged and viewed

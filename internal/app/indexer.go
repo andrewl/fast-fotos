@@ -44,24 +44,11 @@ func (s *Server) reindexPhotos(ctx context.Context) (int, error) {
 	if err := s.db.ClearIndexState(ctx); err != nil {
 		return 0, fmt.Errorf("clear index state: %w", err)
 	}
-	paths, err := photoPaths(s.config.PhotoRoot)
+	hashes, _, err := s.reconcilePhotoPaths(ctx)
 	if err != nil {
 		return 0, err
 	}
-	existing := make([]string, 0, len(paths))
-	for _, fullPath := range paths {
-		relativePath, err := filepath.Rel(s.config.PhotoRoot, fullPath)
-		if err != nil {
-			return 0, err
-		}
-		existing = append(existing, relativePath)
-	}
-	removed, err := s.db.DeleteMissingPhotos(ctx, existing)
-	if err != nil {
-		return 0, fmt.Errorf("remove deleted photos: %w", err)
-	}
-	slog.Info("removed records for deleted files", "count", removed)
-	return s.indexPhotoPaths(ctx, nil, time.Now().UTC())
+	return s.indexPhotoPaths(ctx, nil, time.Now().UTC(), hashes, nil)
 }
 
 // indexPhotos performs an incremental index of new or updated photos since the last index timestamp.
@@ -70,14 +57,27 @@ func (s *Server) indexPhotos(ctx context.Context) (int, error) {
 	if err != nil {
 		return 0, err
 	}
-	return s.indexPhotoPaths(ctx, lastIndexedAt, time.Now().UTC())
+	hashes, newPaths, err := s.reconcilePhotoPaths(ctx)
+	if err != nil {
+		return 0, err
+	}
+	return s.indexPhotoPaths(ctx, lastIndexedAt, time.Now().UTC(), hashes, newPaths)
 }
 
 // indexPhotoPaths scans photo files and indexes them concurrently using worker goroutines.
-func (s *Server) indexPhotoPaths(ctx context.Context, modifiedSince *time.Time, indexStartedAt time.Time) (int, error) {
+func (s *Server) indexPhotoPaths(ctx context.Context, modifiedSince *time.Time, indexStartedAt time.Time, hashes map[string]string, newPaths []string) (int, error) {
 	paths, err := photoPathsModifiedSince(s.config.PhotoRoot, modifiedSince)
 	if err != nil {
 		return 0, err
+	}
+	seen := make(map[string]bool, len(paths))
+	for _, path := range paths {
+		seen[path] = true
+	}
+	for _, path := range newPaths {
+		if !seen[path] {
+			paths = append(paths, path)
+		}
 	}
 	s.setIndexTotal(len(paths))
 
@@ -94,7 +94,7 @@ func (s *Server) indexPhotoPaths(ctx context.Context, modifiedSince *time.Time, 
 		go func() {
 			defer workers.Done()
 			for fullPath := range jobs {
-				if err := s.indexPhoto(workerCtx, fullPath, indexStartedAt); err != nil {
+				if err := s.indexPhoto(workerCtx, fullPath, indexStartedAt, hashes[fullPath]); err != nil {
 					cancel()
 					results <- result{err: err}
 					return
@@ -149,7 +149,7 @@ func (s *Server) indexPhotoPaths(ctx context.Context, modifiedSince *time.Time, 
 }
 
 // indexPhoto extracts metadata, creates thumbnails, extracts colors, reverse geocodes, and saves a photo record to the database.
-func (s *Server) indexPhoto(ctx context.Context, fullPath string, indexStartedAt time.Time) error {
+func (s *Server) indexPhoto(ctx context.Context, fullPath string, indexStartedAt time.Time, hash string) error {
 
 	//we want to use defer here because some broken jpegs can panic the decoder
 	defer func() {
@@ -229,7 +229,7 @@ func (s *Server) indexPhoto(ctx context.Context, fullPath string, indexStartedAt
 		locationSource = "extracted"
 	}
 	return s.db.UpsertPhoto(ctx, PhotoRecord{
-		Path: relativePath, RawPath: rawRelativePath, TakenAt: takenAt, Latitude: latitude, Longitude: longitude,
+		Path: relativePath, ContentHash: hash, RawPath: rawRelativePath, TakenAt: takenAt, Latitude: latitude, Longitude: longitude,
 		Thumbnail: thumbnail, Location: location, LocationSource: locationSource,
 		Settlement: settlement, Region: region, Country: country,
 		CameraModel: cameraModel, FocalLength: focalLength, FlashFired: flashFired,

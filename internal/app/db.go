@@ -42,6 +42,7 @@ type DB struct {
 // PhotoRecord holds the values written to the photos table when a file is indexed.
 type PhotoRecord struct {
 	Path            string
+	ContentHash     string
 	RawPath         string
 	TakenAt         time.Time
 	Latitude        *float64
@@ -121,8 +122,8 @@ func (d *DB) migrate(ctx context.Context) error {
 			created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%d %H:%M:%f000', 'now'))
 		)`, `CREATE TABLE IF NOT EXISTS collection_photos (
 			collection_id INTEGER NOT NULL REFERENCES collections(id) ON DELETE CASCADE,
-			photo_id INTEGER NOT NULL REFERENCES photos(id) ON DELETE CASCADE,
-			PRIMARY KEY (collection_id, photo_id)
+			photo_path TEXT NOT NULL REFERENCES photos(path) ON UPDATE CASCADE,
+			PRIMARY KEY (collection_id, photo_path)
 		)`, `CREATE TABLE IF NOT EXISTS events (
 			id INTEGER PRIMARY KEY AUTOINCREMENT,
 			auto_name TEXT NOT NULL,
@@ -145,7 +146,6 @@ func (d *DB) migrate(ctx context.Context) error {
 			WHERE latitude IS NOT NULL AND longitude IS NOT NULL`,
 		`CREATE INDEX IF NOT EXISTS photos_media_type_idx ON photos (media_type)`,
 		`CREATE INDEX IF NOT EXISTS photos_day_of_year ON photos (day_of_year)`,
-		`CREATE INDEX IF NOT EXISTS collection_photos_photo_idx ON collection_photos (photo_id, collection_id)`,
 		`CREATE INDEX IF NOT EXISTS photos_settlement_idx ON photos (settlement) WHERE settlement IS NOT NULL`,
 		`CREATE INDEX IF NOT EXISTS photos_region_idx ON photos (region) WHERE region IS NOT NULL`,
 		`CREATE INDEX IF NOT EXISTS photos_extracted_taken_idx ON photos (location_source, taken_at)
@@ -156,6 +156,15 @@ func (d *DB) migrate(ctx context.Context) error {
 			slog.Error("migrate database", "error", err)
 			return fmt.Errorf("migrate database: %w", err)
 		}
+	}
+	if err := d.migrateCollectionPhotoPaths(ctx); err != nil {
+		return err
+	}
+	if err := d.addColumnIfMissing(ctx, "photos", "content_hash", "TEXT"); err != nil {
+		return err
+	}
+	if err := d.addColumnIfMissing(ctx, "photos", "missing", "INTEGER NOT NULL DEFAULT 0"); err != nil {
+		return err
 	}
 	if err := d.migrateSelectedCollection(ctx); err != nil {
 		return fmt.Errorf("migrate selected collection: %w", err)
@@ -198,6 +207,35 @@ func (d *DB) migrate(ctx context.Context) error {
 		return fmt.Errorf("migrate database: %w", err)
 	}
 	return nil
+}
+
+func (d *DB) migrateCollectionPhotoPaths(ctx context.Context) error {
+	var legacy int
+	if err := d.sql.QueryRowContext(ctx, `SELECT COUNT(*) FROM pragma_table_info('collection_photos') WHERE name = 'photo_id'`).Scan(&legacy); err != nil {
+		return err
+	}
+	if legacy != 0 {
+		tx, err := d.sql.BeginTx(ctx, nil)
+		if err != nil {
+			return err
+		}
+		defer tx.Rollback()
+		for _, query := range []string{
+			`CREATE TABLE collection_photos_paths (collection_id INTEGER NOT NULL REFERENCES collections(id) ON DELETE CASCADE, photo_path TEXT NOT NULL REFERENCES photos(path) ON UPDATE CASCADE, PRIMARY KEY (collection_id, photo_path))`,
+			`INSERT INTO collection_photos_paths SELECT cp.collection_id, p.path FROM collection_photos cp JOIN photos p ON p.id = cp.photo_id`,
+			`DROP TABLE collection_photos`,
+			`ALTER TABLE collection_photos_paths RENAME TO collection_photos`,
+		} {
+			if _, err := tx.ExecContext(ctx, query); err != nil {
+				return fmt.Errorf("migrate gallery paths: %w", err)
+			}
+		}
+		if err := tx.Commit(); err != nil {
+			return err
+		}
+	}
+	_, err := d.sql.ExecContext(ctx, `CREATE INDEX IF NOT EXISTS collection_photos_path_idx ON collection_photos (photo_path, collection_id)`)
+	return err
 }
 
 // migrateSelectedCollection reserves ID zero for the selected collection, preserving memberships.
@@ -588,15 +626,16 @@ func (d *DB) UpsertPhoto(ctx context.Context, p PhotoRecord) error {
 		return err
 	}
 	defer tx.Rollback()
-	_, err = tx.ExecContext(ctx, `INSERT INTO photos (path, raw_path, taken_at, latitude, longitude, x, y, thumbnail, location, location_source, settlement, region, country, camera_model, focal_length, flash_fired, dominant_colors, media_type, duration_seconds, indexed_at, day_of_year)
-		VALUES (?, NULLIF(?, ''), ?, ?, ?, ?, ?, ?, NULLIF(?, ''), NULLIF(?, ''), NULLIF(?, ''), NULLIF(?, ''), NULLIF(?, ''), NULLIF(?, ''), ?, ?, ?, ?, ?, ?, ?) ON CONFLICT (path) DO UPDATE
+	_, err = tx.ExecContext(ctx, `INSERT INTO photos (path, content_hash, raw_path, taken_at, latitude, longitude, x, y, thumbnail, location, location_source, settlement, region, country, camera_model, focal_length, flash_fired, dominant_colors, media_type, duration_seconds, indexed_at, day_of_year)
+		VALUES (?, NULLIF(?, ''), NULLIF(?, ''), ?, ?, ?, ?, ?, ?, NULLIF(?, ''), NULLIF(?, ''), NULLIF(?, ''), NULLIF(?, ''), NULLIF(?, ''), NULLIF(?, ''), ?, ?, ?, ?, ?, ?, ?) ON CONFLICT (path) DO UPDATE
 		SET taken_at = excluded.taken_at, latitude = excluded.latitude, longitude = excluded.longitude, x = excluded.x, y = excluded.y,
+		content_hash = COALESCE(excluded.content_hash, photos.content_hash), missing = 0,
 		raw_path = excluded.raw_path, thumbnail = COALESCE(excluded.thumbnail, photos.thumbnail), location = excluded.location, location_source = excluded.location_source,
 			settlement = excluded.settlement, region = excluded.region, country = excluded.country,
 			camera_model = excluded.camera_model, focal_length = excluded.focal_length,
 			flash_fired = excluded.flash_fired, dominant_colors = excluded.dominant_colors,
 			media_type = excluded.media_type, duration_seconds = excluded.duration_seconds, indexed_at = excluded.indexed_at, day_of_year = excluded.day_of_year, golden_hour = NULL, objects_detected_at = NULL, quality_assessed_at = NULL`,
-		p.Path, p.RawPath, formatTime(p.TakenAt), p.Latitude, p.Longitude, x, y, thumbnail, p.Location, p.LocationSource,
+		p.Path, p.ContentHash, p.RawPath, formatTime(p.TakenAt), p.Latitude, p.Longitude, x, y, thumbnail, p.Location, p.LocationSource,
 		p.Settlement, p.Region, p.Country, p.CameraModel, p.FocalLength, p.FlashFired,
 		encodeStrings(p.DominantColors), p.MediaType, p.DurationSeconds,
 		formatTime(p.IndexedAt), p.DayOfYear)
@@ -1242,7 +1281,7 @@ func (d *DB) PhotoFilePaths(ctx context.Context, ids []int64) ([]PhotoFilePath, 
 
 // Collections returns all collections with photo counts.
 func (d *DB) Collections(ctx context.Context) ([]Collection, error) {
-	rows, err := d.sql.QueryContext(ctx, `SELECT g.id, g.name, g.description, COUNT(gp.photo_id)
+	rows, err := d.sql.QueryContext(ctx, `SELECT g.id, g.name, g.description, COUNT(gp.photo_path)
 		FROM collections g LEFT JOIN collection_photos gp ON gp.collection_id = g.id
 		GROUP BY g.id ORDER BY g.name ASC`)
 	if err != nil {
@@ -1268,7 +1307,7 @@ func (d *DB) Galleries(ctx context.Context) ([]Collection, error) {
 
 // CollectionIDsForPhoto returns the set of collection IDs that contain a photo.
 func (d *DB) CollectionIDsForPhoto(ctx context.Context, photoID int64) (map[int64]bool, error) {
-	rows, err := d.sql.QueryContext(ctx, `SELECT collection_id FROM collection_photos WHERE photo_id = ?`, photoID)
+	rows, err := d.sql.QueryContext(ctx, `SELECT collection_id FROM collection_photos WHERE photo_path = (SELECT path FROM photos WHERE id = ?)`, photoID)
 	if err != nil {
 		return nil, err
 	}
@@ -1287,7 +1326,7 @@ func (d *DB) CollectionIDsForPhoto(ctx context.Context, photoID int64) (map[int6
 // CollectionByID returns one collection with its photo count.
 func (d *DB) CollectionByID(ctx context.Context, id int64) (Collection, error) {
 	var collection Collection
-	err := d.sql.QueryRowContext(ctx, `SELECT g.id, g.name, g.description, COUNT(gp.photo_id)
+	err := d.sql.QueryRowContext(ctx, `SELECT g.id, g.name, g.description, COUNT(gp.photo_path)
 		FROM collections g LEFT JOIN collection_photos gp ON gp.collection_id = g.id
 		WHERE g.id = ? GROUP BY g.id`, id).Scan(&collection.ID, &collection.Name, &collection.Description, &collection.Count)
 	return collection, err
@@ -1386,11 +1425,31 @@ func (d *DB) DeleteSavedSearch(ctx context.Context, id int64) error {
 // PhotosForCollection returns photos in a collection.
 func (d *DB) PhotosForCollection(ctx context.Context, collectionID int64) ([]Photo, error) {
 	photos, err := d.queryPhotos(ctx, `SELECT p.id, p.path, COALESCE(p.raw_path, ''), p.taken_at, p.latitude, p.longitude, COALESCE(p.location, ''), p.camera_model, p.focal_length, p.flash_fired, p.objects, p.dominant_colors, p.sharpness_score, p.exposure_score, p.contrast_score, p.brisque_score FROM photos p
-		JOIN collection_photos gp ON gp.photo_id = p.id WHERE gp.collection_id = ? ORDER BY p.taken_at ASC`, collectionID)
+		JOIN collection_photos gp ON gp.photo_path = p.path WHERE gp.collection_id = ? ORDER BY p.taken_at ASC`, collectionID)
 	if err != nil {
 		slog.Error("Error querying photos for collection: ", "err", err)
+		return nil, err
 	}
-	return photos, err
+	rows, err := d.sql.QueryContext(ctx, `SELECT p.path FROM photos p JOIN collection_photos gp ON gp.photo_path = p.path WHERE gp.collection_id = ? AND p.missing = 1`, collectionID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	missing := make(map[string]bool)
+	for rows.Next() {
+		var path string
+		if err := rows.Scan(&path); err != nil {
+			return nil, err
+		}
+		missing[path] = true
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	for i := range photos {
+		photos[i].Missing = missing[photos[i].Path]
+	}
+	return photos, nil
 }
 
 // PhotosForGallery loads photos from a user gallery.
@@ -1536,8 +1595,8 @@ func (d *DB) AddPhotosToCollection(ctx context.Context, collectionID int64, phot
 		return 0, nil
 	}
 	placeholders, args := idPlaceholders(photoIDs)
-	result, err := d.sql.ExecContext(ctx, `INSERT OR IGNORE INTO collection_photos (collection_id, photo_id)
-		SELECT ?, id FROM photos WHERE id IN (`+placeholders+`)`, append([]any{collectionID}, args...)...)
+	result, err := d.sql.ExecContext(ctx, `INSERT OR IGNORE INTO collection_photos (collection_id, photo_path)
+		SELECT ?, path FROM photos WHERE id IN (`+placeholders+`)`, append([]any{collectionID}, args...)...)
 	if err != nil {
 		return 0, err
 	}
@@ -1558,7 +1617,7 @@ func (d *DB) RemovePhotosFromCollection(ctx context.Context, collectionID int64,
 	}
 	placeholders, args := idPlaceholders(photoIDs)
 	result, err := d.sql.ExecContext(ctx, `DELETE FROM collection_photos WHERE collection_id = ?
-		AND photo_id IN (`+placeholders+`)`, append([]any{collectionID}, args...)...)
+		AND photo_path IN (SELECT path FROM photos WHERE id IN (`+placeholders+`))`, append([]any{collectionID}, args...)...)
 	if err != nil {
 		return err
 	}
@@ -1600,8 +1659,8 @@ func (d *DB) selectedCollectionID(ctx context.Context) (int64, error) {
 
 // SelectedPhotoIDs returns the set of selected photo IDs.
 func (d *DB) SelectedPhotoIDs(ctx context.Context) (map[int64]bool, error) {
-	rows, err := d.sql.QueryContext(ctx, `SELECT cp.photo_id FROM collection_photos cp
-		JOIN collections c ON c.id = cp.collection_id WHERE c.name = ?`, SelectedCollectionName)
+	rows, err := d.sql.QueryContext(ctx, `SELECT p.id FROM collection_photos cp
+		JOIN photos p ON p.path = cp.photo_path JOIN collections c ON c.id = cp.collection_id WHERE c.name = ?`, SelectedCollectionName)
 	if err != nil {
 		return nil, err
 	}
