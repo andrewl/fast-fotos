@@ -3,6 +3,7 @@ package app
 import (
 	"context"
 	"database/sql"
+	"errors"
 	"image"
 	"image/color"
 	"image/jpeg"
@@ -109,6 +110,83 @@ func TestReindexGalleryPaths(t *testing.T) {
 		t.Fatal(err)
 	}
 	check("moved.jpg", false)
+}
+
+func TestReconcileHashCacheAndProgress(t *testing.T) {
+	ctx := context.Background()
+	root := t.TempDir()
+	path := filepath.Join(root, "photo.jpg")
+	writeTestJPEG(t, path, 50)
+	db, err := OpenDB(ctx, filepath.Join(t.TempDir(), "test.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	s := &Server{db: db, config: Config{PhotoRoot: root}}
+	hashes, _, err := s.reconcilePhotoPaths(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	original := hashes[path]
+	progress := s.currentIndexProgress()
+	if progress.Message != "Reconciling file paths" || progress.Processed != 0 || progress.Total != 0 {
+		t.Fatalf("reconciliation progress = %+v", progress)
+	}
+	if _, err := db.sql.ExecContext(ctx, `UPDATE file_hash_cache SET hash = 'cached' WHERE path = 'photo.jpg'`); err != nil {
+		t.Fatal(err)
+	}
+	hashes, _, err = s.reconcilePhotoPaths(ctx)
+	if err != nil || hashes[path] != "cached" {
+		t.Fatalf("cached hash = %q, error %v", hashes[path], err)
+	}
+	info, err := os.Stat(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	changedTime := info.ModTime().Add(time.Second)
+	if err := os.Chtimes(path, changedTime, changedTime); err != nil {
+		t.Fatal(err)
+	}
+	hashes, _, err = s.reconcilePhotoPaths(ctx)
+	if err != nil || hashes[path] != original {
+		t.Fatalf("recomputed hash = %q, want %q; error %v", hashes[path], original, err)
+	}
+	cancelled, cancel := context.WithCancel(ctx)
+	cancel()
+	if _, _, err := s.reconcilePhotoPaths(cancelled); !errors.Is(err, context.Canceled) {
+		t.Fatalf("cancelled scan returned %v", err)
+	}
+}
+
+func TestReconcileResumesAfterScanFailure(t *testing.T) {
+	ctx := context.Background()
+	root := t.TempDir()
+	first := filepath.Join(root, "a.jpg")
+	writeTestJPEG(t, first, 50)
+	broken := filepath.Join(root, "z.jpg")
+	if err := os.Symlink("missing.jpg", broken); err != nil {
+		t.Fatal(err)
+	}
+	db, err := OpenDB(ctx, filepath.Join(t.TempDir(), "test.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	s := &Server{db: db, config: Config{PhotoRoot: root}}
+	if _, _, err := s.reconcilePhotoPaths(ctx); err == nil {
+		t.Fatal("expected broken link to stop the scan")
+	}
+	var hash string
+	if err := db.sql.QueryRowContext(ctx, `SELECT hash FROM file_hash_cache WHERE path = 'a.jpg'`).Scan(&hash); err != nil || hash == "" {
+		t.Fatalf("completed hash was not retained: %q, %v", hash, err)
+	}
+	if err := os.Remove(broken); err != nil {
+		t.Fatal(err)
+	}
+	hashes, _, err := s.reconcilePhotoPaths(ctx)
+	if err != nil || hashes[first] != hash {
+		t.Fatalf("resumed scan hash = %q, want %q; error %v", hashes[first], hash, err)
+	}
 }
 
 func TestReindexAmbiguousCopiesRemainMissing(t *testing.T) {

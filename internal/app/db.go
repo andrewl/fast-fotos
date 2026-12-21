@@ -115,6 +115,11 @@ func (d *DB) migrate(ctx context.Context) error {
 		)`, `CREATE TABLE IF NOT EXISTS index_state (
 			id INTEGER PRIMARY KEY CHECK (id = 1),
 			last_indexed_at TEXT NOT NULL
+		)`, `CREATE TABLE IF NOT EXISTS file_hash_cache (
+			path TEXT PRIMARY KEY,
+			size INTEGER NOT NULL,
+			mtime_ns INTEGER NOT NULL,
+			hash TEXT NOT NULL
 		)`, `CREATE TABLE IF NOT EXISTS collections (
 			id INTEGER PRIMARY KEY AUTOINCREMENT,
 			name TEXT UNIQUE NOT NULL CHECK (length(trim(name)) > 0),

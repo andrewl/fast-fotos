@@ -514,7 +514,7 @@ function updateIndexProgress() {
         status.hidden = false;
         status.textContent = progress.total === 0
           ? progress.message
-          : `Indexing: ${progress.processed} / ${progress.total} (${progress.percentage}%)`;
+          : `${progress.message}: ${progress.processed} / ${progress.total} (${progress.percentage}%)`;
       } else {
         status.hidden = !progress.message;
         status.textContent = progress.message;

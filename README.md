@@ -83,8 +83,10 @@ its original path becomes available again on indexing. If a file is both moved
 and edited between scans, it cannot be matched automatically.
 
 Existing libraries need one successful index after upgrading to establish hashes
-before moves can be detected. Indexing reads every supported file to calculate
-hashes, which can take significant time for large libraries and videos.
+before moves can be detected. The first hash scan reads every supported file and
+can take significant time for large libraries and videos. Completed hashes are
+cached even if indexing is stopped; later scans reuse them when file size and
+modification time are unchanged. Changes that preserve both may not be detected.
 
 Each image has a dedicated `/image/<id>` page. It shows metadata in the left panel
 and the full image in the main panel. Image links retain their source collection, so

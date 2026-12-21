@@ -862,6 +862,17 @@ func TestIndexProgress(t *testing.T) {
 		t.Errorf("progress = %+v, want active 1/3 (33%%)", progress)
 	}
 
+	server.setIndexPhase("Checking file hashes", 2)
+	server.incrementIndexProgress()
+	progress = server.currentIndexProgress()
+	if progress.Message != "Checking file hashes" || progress.Processed != 1 || progress.Total != 2 || progress.Percentage != 50 {
+		t.Errorf("hashing progress = %+v, want 1/2 (50%%)", progress)
+	}
+	server.setIndexPhase("Indexing", 3)
+	if progress = server.currentIndexProgress(); progress.Processed != 0 || progress.Percentage != 0 {
+		t.Errorf("index phase did not reset progress: %+v", progress)
+	}
+
 	server.finishIndexing(1, nil)
 	if server.currentIndexProgress().Active {
 		t.Error("indexing should be finished")

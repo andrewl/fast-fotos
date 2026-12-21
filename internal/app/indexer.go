@@ -79,7 +79,7 @@ func (s *Server) indexPhotoPaths(ctx context.Context, modifiedSince *time.Time, 
 			paths = append(paths, path)
 		}
 	}
-	s.setIndexTotal(len(paths))
+	s.setIndexPhase("Indexing", len(paths))
 
 	type result struct {
 		err error

@@ -2191,6 +2191,15 @@ func (s *Server) setIndexTotal(total int) {
 	s.indexProgress.Percentage = percentage(s.indexProgress.Processed, total)
 }
 
+func (s *Server) setIndexPhase(message string, total int) {
+	s.indexProgressMu.Lock()
+	defer s.indexProgressMu.Unlock()
+	s.indexProgress.Message = message
+	s.indexProgress.Processed = 0
+	s.indexProgress.Total = total
+	s.indexProgress.Percentage = 0
+}
+
 // incrementIndexProgress increments the count of processed photo items.
 func (s *Server) incrementIndexProgress() {
 	s.indexProgressMu.Lock()
