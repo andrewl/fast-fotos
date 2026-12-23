@@ -1,0 +1,51 @@
+{{define "faces"}}{{template "base" .}}{{end}}
+{{define "content"}}
+<section id="gallery">
+  {{if .FacePerson}}
+  <p><a href="/faces">Back to faces</a> · <a href="/faces/{{.FacePerson.ID}}/map">View on map</a></p>
+  <div class="face-actions">
+    <form method="post" action="/faces/{{.FacePerson.ID}}/name">
+      <label>Name <input name="name" maxlength="100" value="{{.FacePerson.Name}}"></label>
+      <button type="submit">Save name</button>
+    </form>
+    <form method="post" action="/faces/{{.FacePerson.ID}}/merge">
+      <label>Merge this person into
+        <select name="target" required>
+          <option value="">Choose a person</option>
+          {{range .FacePeople}}{{if ne .ID $.FacePerson.ID}}<option value="{{.ID}}">{{.Name}}</option>{{end}}{{end}}
+        </select>
+      </label>
+      <button type="submit">Merge people</button>
+    </form>
+  </div>
+  {{template "gallery-content" .}}
+  <h2>Review detected faces</h2>
+  <p>Move an incorrect match to another person or a new person, or remove a false detection.</p>
+  <div class="face-grid">
+    {{range .FaceDetections}}
+    <div class="face-review">
+      <a href="/faces/{{$.FacePerson.ID}}/photo/{{.PhotoID}}"><img src="/face-crops/{{.ID}}" alt="Face in photo" loading="lazy"></a>
+      <form method="post" action="/faces/{{$.FacePerson.ID}}/move">
+        <input type="hidden" name="face_id" value="{{.ID}}">
+        <label>Move to <select name="target"><option value="0">New person</option>{{range $.FacePeople}}{{if ne .ID $.FacePerson.ID}}<option value="{{.ID}}">{{.Name}}</option>{{end}}{{end}}</select></label>
+        <button type="submit">Move</button>
+      </form>
+      <form method="post" action="/faces/{{$.FacePerson.ID}}/remove">
+        <input type="hidden" name="face_id" value="{{.ID}}">
+        <button type="submit">Remove detection</button>
+      </form>
+    </div>
+    {{end}}
+  </div>
+  {{else}}
+  <h1>Faces</h1>
+  {{if not .FaceEnabled}}<p>Face detection is off. <a href="/maintenance">Enable it in Maintenance.</a> Existing faces remain available until cleared.</p>{{end}}
+  <p>Similar faces are grouped automatically; review matches before relying on them. Refresh this page as detection progresses.</p>
+  <div class="face-grid">
+    {{range .FacePeople}}
+    <a class="face-card" href="/faces/{{.ID}}"><img src="/face-crops/{{.CoverID}}" alt="" loading="lazy"><strong>{{.Name}}</strong><span>{{.Count}} photos</span></a>
+    {{else}}<p>No faces found yet.</p>{{end}}
+  </div>
+  {{end}}
+</section>
+{{end}}

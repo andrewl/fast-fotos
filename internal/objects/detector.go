@@ -12,6 +12,7 @@ import (
 	"path/filepath"
 	"sync"
 
+	"github.com/andrewl/fast-fotos/internal/onnxruntime"
 	ort "github.com/yalue/onnxruntime_go"
 	xdraw "golang.org/x/image/draw"
 )
@@ -48,18 +49,8 @@ type ONNXDetector struct {
 // and object detection model files (.onnx), initializing a new ONNXDetector session.
 // intraOpThreads and interOpThreads set the ONNX Runtime thread counts; 0 uses the runtime default.
 func LoadONNXDetector(directory string, intraOpThreads, interOpThreads int) (*ONNXDetector, error) {
-	runtimePath, err := filepath.Glob(filepath.Join(directory, "libonnxruntime.so.*"))
-	if err != nil {
-		return nil, fmt.Errorf("find ONNX Runtime library in %s: %w", directory, err)
-	}
-	if len(runtimePath) == 0 {
-		return nil, fmt.Errorf("ONNX Runtime library is missing from %s", directory)
-	}
-	ort.SetSharedLibraryPath(runtimePath[0])
-	if !ort.IsInitialized() {
-		if err := ort.InitializeEnvironment(ort.WithLogLevelError()); err != nil {
-			return nil, fmt.Errorf("initialize ONNX Runtime: %w", err)
-		}
+	if err := initializeRuntime(directory); err != nil {
+		return nil, err
 	}
 
 	yoloFiles, _ := filepath.Glob(filepath.Join(directory, "yolo*.onnx"))
@@ -121,6 +112,10 @@ func LoadONNXDetector(directory string, intraOpThreads, interOpThreads int) (*ON
 		return nil, fmt.Errorf("load object model: %w", err)
 	}
 	return &ONNXDetector{session: session, modelType: mType, inputName: inputs[0].Name, outputNames: outputNames}, nil
+}
+
+func initializeRuntime(directory string) error {
+	return onnxruntime.Initialize(directory)
 }
 
 // Close releases the underlying ONNX Runtime session resources.

@@ -419,7 +419,7 @@ func TestSimilarPhotosWeightsTagsTenTimesColors(t *testing.T) {
 		if err := db.UpsertPhoto(ctx, record); err != nil {
 			t.Fatal(err)
 		}
-		if err := db.SetDetectedObjects(ctx, int64(i+1), record.Objects); err != nil {
+		if err := db.SetDetectedObjects(ctx, int64(i+1), record.Objects, ""); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -436,6 +436,43 @@ func TestSimilarPhotosWeightsTagsTenTimesColors(t *testing.T) {
 	}
 	if photos[1].Path != "color-match.jpg" {
 		t.Fatalf("second match = %q, want color-match.jpg", photos[1].Path)
+	}
+}
+
+func TestDetectionModelChangeKeepsOldLabelsUntilProcessed(t *testing.T) {
+	ctx := context.Background()
+	db, err := OpenDB(ctx, filepath.Join(t.TempDir(), "test.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	now := time.Now().UTC()
+	if err := db.UpsertPhoto(ctx, PhotoRecord{Path: "photo.jpg", TakenAt: now, IndexedAt: now, MediaType: "photo"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.SetDetectedObjects(ctx, 1, []string{"Bird"}, ""); err != nil {
+		t.Fatal(err)
+	}
+	if count, err := db.PendingDetectionCount(ctx, ""); err != nil || count != 0 {
+		t.Fatalf("legacy detector pending = %d, %v", count, err)
+	}
+	if count, err := db.PendingDetectionCount(ctx, "world:one"); err != nil || count != 1 {
+		t.Fatalf("world detector pending = %d, %v", count, err)
+	}
+	photo, err := db.PhotoByID(ctx, 1)
+	if err != nil || len(photo.Objects) != 1 || photo.Objects[0] != "Bird" {
+		t.Fatalf("existing labels = %v, %v", photo.Objects, err)
+	}
+	if err := db.SetDetectedObjects(ctx, 1, []string{"Parrot"}, "world:one"); err != nil {
+		t.Fatal(err)
+	}
+	if count, err := db.PendingDetectionCount(ctx, "world:one"); err != nil || count != 0 {
+		t.Fatalf("processed world pending = %d, %v", count, err)
+	}
+	for _, detector := range []string{"", "world:two"} {
+		if count, err := db.PendingDetectionCount(ctx, detector); err != nil || count != 1 {
+			t.Fatalf("changed detector %q pending = %d, %v", detector, count, err)
+		}
 	}
 }
 
@@ -466,17 +503,17 @@ func TestDBRoundTrip(t *testing.T) {
 	if photo, err := db.PhotoByID(ctx, 1); err != nil || !photo.GoldenHour {
 		t.Fatalf("golden-hour photo: %+v %v", photo, err)
 	}
-	pending, err := db.NextPendingDetections(ctx, 0, 10)
+	pending, err := db.NextPendingDetections(ctx, 0, 10, "")
 	if err != nil || len(pending) != 2 {
 		t.Fatalf("pending: %+v %v", pending, err)
 	}
-	if count, err := db.PendingDetectionCount(ctx); err != nil || count != 2 {
+	if count, err := db.PendingDetectionCount(ctx, ""); err != nil || count != 2 {
 		t.Fatalf("pending detection count: %d %v", count, err)
 	}
-	if err := db.SetDetectedObjects(ctx, pending[0].ID, []string{"cat"}); err != nil {
+	if err := db.SetDetectedObjects(ctx, pending[0].ID, []string{"cat"}, ""); err != nil {
 		t.Fatal(err)
 	}
-	if pending, err = db.NextPendingDetections(ctx, 0, 10); err != nil || len(pending) != 1 {
+	if pending, err = db.NextPendingDetections(ctx, 0, 10, ""); err != nil || len(pending) != 1 {
 		t.Fatalf("pending after detect: %+v %v", pending, err)
 	}
 	if err := db.DeriveNearbyLocations(ctx); err != nil {

@@ -12,6 +12,9 @@ services:
       GEONAMES_DIR: /geonames
       GEONAMES_AUTO_INSTALL: "true"
       OBJECT_MODEL_DIR: /models
+      OBJECT_DETECTOR: "${OBJECT_DETECTOR:-yolo11}"
+      YOLO_WORLD_MODEL_DIR: /world-models
+      FACE_MODEL_DIR: /face-models
       OBJECT_AUTO_INSTALL: "true"
       ONNX_INTRA_OP_THREADS: 2
       ONNX_INTER_OP_THREADS: 1
@@ -21,4 +24,6 @@ services:
       - ./pf:/photos
       - ./fast-fotos-geonames:/geonames
       - ./fast-fotos-models:/models
+      - "${YOLO_WORLD_HOST_DIR:-./fast-fotos-models}:/world-models:ro"
+      - "${FACE_MODEL_HOST_DIR:-./face-models}:/face-models:ro"
       - ./data:/data

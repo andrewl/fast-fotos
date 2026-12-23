@@ -27,6 +27,7 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"github.com/andrewl/fast-fotos/internal/faces"
 	"github.com/andrewl/fast-fotos/internal/geocode"
 	"github.com/andrewl/fast-fotos/internal/objects"
 )
@@ -46,7 +47,14 @@ type Server struct {
 	indexProgress   IndexProgress
 	indexCancel     context.CancelFunc
 	geocoder        geocode.Provider
+	modelMu         sync.Mutex
+	detectorName    string
+	detectorLoader  func(string) (objects.Detector, error)
 	detector        objects.Detector
+	faceDetector    faces.Detector
+	faceLoader      func() (faces.Detector, error)
+	faceEnabled     bool
+	faceLoadError   string
 	detectMu        sync.Mutex
 	detectCancel    context.CancelFunc
 	detectDone      chan struct{}
@@ -172,6 +180,16 @@ type PageData struct {
 	Events             []Event
 	Event              *Event
 	ShowHiddenEvents   bool
+	ObjectDetector     string
+	DetectorError      string
+	DetectorChanged    bool
+	DetectorDisabled   bool
+	FaceEnabled        bool
+	FaceLoadError      string
+	FaceError          string
+	FacePeople         []FacePerson
+	FacePerson         *FacePerson
+	FaceDetections     []FaceDetection
 }
 
 // SearchData holds filter parameters and dropdown values for photo search options.
@@ -218,6 +236,22 @@ func NewServer(ctx context.Context, config Config) (*Server, error) {
 		return nil, err
 	}
 	server := &Server{config: config, db: db}
+	selected, err := db.objectDetectorSetting(ctx)
+	if err != nil {
+		db.Close()
+		return nil, fmt.Errorf("load object detector setting: %w", err)
+	}
+	if selected == "" {
+		selected = config.ObjectDetector
+	}
+	if selected == "" {
+		selected = "yolo11"
+	}
+	if selected != "yolo11" && selected != "yolo-world" {
+		db.Close()
+		return nil, fmt.Errorf("unknown object detector setting %q", selected)
+	}
+	server.detectorName = selected
 	if config.GeoNamesDir != "" {
 		server.geocoder, err = geocode.LoadGeoNamesProvider(config.GeoNamesDir)
 		if err != nil {
@@ -227,16 +261,36 @@ func NewServer(ctx context.Context, config Config) (*Server, error) {
 		}
 	}
 	if config.ObjectModelDir != "" {
-		server.detector, err = objects.LoadONNXDetector(config.ObjectModelDir, config.ONNXIntraOpThreads, config.ONNXInterOpThreads)
+		server.detector, err = server.loadDetector(selected)
 		if err != nil {
 			slog.Error("load object detector", "error", err)
 			db.Close()
 			return nil, fmt.Errorf("load object detector: %w", err)
 		}
 	}
+	server.faceEnabled, err = db.faceEnabled(ctx)
+	if err != nil {
+		closeDetector(server.detector)
+		db.Close()
+		return nil, fmt.Errorf("load face detection setting: %w", err)
+	}
+	if server.faceEnabled {
+		server.faceDetector, err = server.loadFaceDetector()
+		if err != nil {
+			server.faceDetector = nil
+			server.faceLoadError = err.Error()
+			slog.Warn("face detection unavailable", "error", err)
+		}
+	}
 	server.templates, err = parseTemplates()
 	if err != nil {
 		slog.Error("parse templates", "error", err)
+		if detector, ok := server.detector.(interface{ Close() error }); ok {
+			_ = detector.Close()
+		}
+		if server.faceDetector != nil {
+			_ = server.faceDetector.Close()
+		}
 		db.Close()
 		return nil, fmt.Errorf("parse templates: %w", err)
 	}
@@ -246,6 +300,8 @@ func NewServer(ctx context.Context, config Config) (*Server, error) {
 
 // startDetection launches background object detection and quality assessment unless already running or indexing is active.
 func (s *Server) startDetection() {
+	s.modelMu.Lock()
+	defer s.modelMu.Unlock()
 	s.indexProgressMu.RLock()
 	indexing := s.indexCancel != nil
 	s.indexProgressMu.RUnlock()
@@ -266,6 +322,9 @@ func (s *Server) startDetection() {
 		if s.detector != nil {
 			s.detectObjects(ctx)
 		}
+		if s.faceDetector != nil {
+			s.detectFaces(ctx)
+		}
 		s.assessQuality(ctx)
 		s.detectMu.Lock()
 		if s.detectDone == done {
@@ -275,6 +334,71 @@ func (s *Server) startDetection() {
 		s.detectMu.Unlock()
 		cancel()
 	}()
+}
+
+func (s *Server) loadDetector(name string) (objects.Detector, error) {
+	if s.detectorLoader != nil {
+		return s.detectorLoader(name)
+	}
+	if s.config.ObjectModelDir == "" {
+		return nil, errors.New("set OBJECT_MODEL_DIR to the directory containing the ONNX runtime and YOLO11 model")
+	}
+	if name == "yolo-world" {
+		dir := s.config.WorldModelDir
+		if dir == "" {
+			dir = "./yolo-world-model"
+		}
+		return objects.LoadWorldDetector(s.config.ObjectModelDir, dir, s.config.ONNXIntraOpThreads, s.config.ONNXInterOpThreads)
+	}
+	return objects.LoadONNXDetector(s.config.ObjectModelDir, s.config.ONNXIntraOpThreads, s.config.ONNXInterOpThreads)
+}
+
+func closeDetector(detector objects.Detector) {
+	if closer, ok := detector.(interface{ Close() error }); ok {
+		_ = closer.Close()
+	}
+}
+
+var errDetectorIndexing = errors.New("wait for indexing to finish before changing the object detector")
+
+func (s *Server) changeDetector(ctx context.Context, name string) (bool, error) {
+	if name != "yolo11" && name != "yolo-world" {
+		return false, errors.New("invalid object detector")
+	}
+	s.modelMu.Lock()
+	if name == s.detectorName || (s.detectorName == "" && name == "yolo11") {
+		s.modelMu.Unlock()
+		return false, nil
+	}
+	s.detectMu.Lock()
+	closing := s.closing
+	s.detectMu.Unlock()
+	s.indexProgressMu.RLock()
+	indexing := s.indexCancel != nil
+	s.indexProgressMu.RUnlock()
+	if closing || indexing {
+		s.modelMu.Unlock()
+		return false, errDetectorIndexing
+	}
+	s.stopDetection()
+	detector, err := s.loadDetector(name)
+	if err != nil {
+		s.modelMu.Unlock()
+		s.startDetection()
+		return false, fmt.Errorf("could not load %s: %w", name, err)
+	}
+	if err := s.db.changeObjectDetector(ctx, name); err != nil {
+		closeDetector(detector)
+		s.modelMu.Unlock()
+		s.startDetection()
+		return false, fmt.Errorf("could not save object detector: %w", err)
+	}
+	old := s.detector
+	s.detector, s.detectorName = detector, name
+	closeDetector(old)
+	s.modelMu.Unlock()
+	s.startDetection()
+	return true, nil
 }
 
 // stopDetection cancels any running object detection and waits for it to stop.
@@ -291,6 +415,8 @@ func (s *Server) stopDetection() {
 
 // Close closes underlying database pools and releases object detector resources.
 func (s *Server) Close() {
+	s.modelMu.Lock()
+	defer s.modelMu.Unlock()
 	s.detectMu.Lock()
 	s.closing = true
 	s.detectMu.Unlock()
@@ -301,6 +427,9 @@ func (s *Server) Close() {
 	}
 	if detector, ok := s.detector.(interface{ Close() error }); ok {
 		_ = detector.Close()
+	}
+	if s.faceDetector != nil {
+		_ = s.faceDetector.Close()
 	}
 	s.db.Close()
 }
@@ -321,6 +450,15 @@ func (s *Server) Routes() http.Handler {
 	mux.HandleFunc("GET /search", s.search)
 	mux.HandleFunc("GET /search/", s.search)
 	mux.HandleFunc("GET /maintenance", s.maintenance)
+	mux.HandleFunc("POST /maintenance/object-detector", s.setObjectDetector)
+	mux.HandleFunc("POST /maintenance/faces", s.setFaceDetection)
+	mux.HandleFunc("GET /faces", s.facesPage)
+	mux.HandleFunc("GET /faces/", s.facesPage)
+	mux.HandleFunc("GET /face-crops/{id}", s.faceCrop)
+	mux.HandleFunc("POST /faces/{id}/name", s.renameFace)
+	mux.HandleFunc("POST /faces/{id}/merge", s.mergeFaces)
+	mux.HandleFunc("POST /faces/{id}/move", s.moveFace)
+	mux.HandleFunc("POST /faces/{id}/remove", s.removeFace)
 	mux.HandleFunc("GET /months/", s.month)
 	mux.HandleFunc("GET /this-week/", s.thisweek)
 	mux.HandleFunc("GET /this-week", s.thisweek)
@@ -892,6 +1030,17 @@ func (s *Server) imageGalleryContextPhotos(ctx context.Context, from, selectionT
 		}
 		photos, err := s.db.PhotosForEvent(ctx, id)
 		return galleryURL.Path, event.Name, photos, err
+	case strings.HasPrefix(galleryURL.Path, "/faces/"):
+		id, err := strconv.ParseInt(strings.TrimPrefix(galleryURL.Path, "/faces/"), 10, 64)
+		if err != nil || id < 1 {
+			return "", "", nil, errors.New("invalid person")
+		}
+		person, err := s.db.facePerson(ctx, id)
+		if err != nil {
+			return "", "", nil, err
+		}
+		photos, err := s.db.facePersonPhotos(ctx, id)
+		return galleryURL.Path, person.Name, photos, err
 	case strings.HasPrefix(galleryURL.Path, "/galleries/"):
 		slog.Info("Loading collection", "collectionId", galleryURL.Path)
 		galleryPath := strings.TrimPrefix(galleryURL.Path, "/galleries/")
@@ -1122,13 +1271,55 @@ func adjacentPhotoIDs(photos []Photo, currentID int64) (int64, int64) {
 
 // maintenance renders the system management page for indexing control and status monitoring.
 func (s *Server) maintenance(w http.ResponseWriter, r *http.Request) {
+	s.renderMaintenance(w, r, http.StatusOK, "", "")
+}
+
+func (s *Server) renderMaintenance(w http.ResponseWriter, r *http.Request, status int, message, faceError string) {
 	galleries, err := s.db.Collections(r.Context())
 	if err != nil {
 		slog.Error("Failed to load galleries", "error", err)
 		http.Error(w, "Could not load galleries", http.StatusInternalServerError)
 		return
 	}
-	s.render(w, "maintenance", PageData{Page: "maintenance", Collections: galleries})
+	s.modelMu.Lock()
+	selected := s.detectorName
+	disabled := s.detector == nil
+	faceEnabled := s.faceEnabled && s.faceDetector != nil
+	faceLoadError := s.faceLoadError
+	s.modelMu.Unlock()
+	if selected == "" {
+		selected = "yolo11"
+	}
+	w.Header().Set("Content-Type", "text/html; charset=utf-8")
+	w.WriteHeader(status)
+	s.render(w, "maintenance", PageData{
+		Page: "maintenance", Collections: galleries, ObjectDetector: selected,
+		DetectorError: message, DetectorChanged: r.URL.Query().Get("detector") == "changed", DetectorDisabled: disabled,
+		FaceEnabled: faceEnabled, FaceLoadError: faceLoadError, FaceError: faceError,
+	})
+}
+
+func (s *Server) setObjectDetector(w http.ResponseWriter, r *http.Request) {
+	name := r.FormValue("detector")
+	if name != "yolo11" && name != "yolo-world" {
+		s.renderMaintenance(w, r, http.StatusBadRequest, "Choose a valid object detection model.", "")
+		return
+	}
+	changed, err := s.changeDetector(r.Context(), name)
+	if err != nil {
+		slog.Warn("could not change object detector", "detector", name, "error", err)
+		status := http.StatusInternalServerError
+		if errors.Is(err, errDetectorIndexing) {
+			status = http.StatusConflict
+		}
+		s.renderMaintenance(w, r, status, err.Error(), "")
+		return
+	}
+	location := "/maintenance"
+	if changed {
+		location += "?detector=changed"
+	}
+	http.Redirect(w, r, location, http.StatusSeeOther)
 }
 
 // month renders the photo grid HTML template partial for a given month.
@@ -1928,7 +2119,7 @@ func (s *Server) deleteGallery(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if err := s.db.DeleteCollection(r.Context(), galleryID); err != nil {
-		if errors.Is(err, ErrProtectedCollection) {
+		if errors.Is(err, ErrProtectedCollection) || errors.Is(err, errFaceCollection) {
 			http.Error(w, err.Error(), http.StatusForbidden)
 			return
 		}
@@ -2133,7 +2324,16 @@ func (s *Server) reindex(w http.ResponseWriter, r *http.Request) {
 
 // startIndexing launches a background indexing task if another run is not actively processing.
 func (s *Server) startIndexing(index func(context.Context) (int, error)) bool {
+	s.modelMu.Lock()
+	s.detectMu.Lock()
+	closing := s.closing
+	s.detectMu.Unlock()
+	if closing {
+		s.modelMu.Unlock()
+		return false
+	}
 	ctx, started := s.beginIndexing(context.Background())
+	s.modelMu.Unlock()
 	if !started {
 		return false
 	}
@@ -2355,15 +2555,30 @@ func (s *Server) downloadGallery(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	name := "selected"
+	var photos []Photo
+	isFace := false
 	if id != SelectedCollectionID {
-		collection, err := s.db.CollectionByID(r.Context(), id)
-		if err != nil {
+		collection, collectionErr := s.db.CollectionByID(r.Context(), id)
+		if collectionErr != nil {
 			http.NotFound(w, r)
 			return
 		}
 		name = collection.Name
+		person, personErr := s.db.facePerson(r.Context(), id)
+		switch {
+		case personErr == nil:
+			isFace = true
+			name = person.Name
+			photos, err = s.db.facePersonPhotos(r.Context(), id)
+		case errors.Is(personErr, sql.ErrNoRows):
+		default:
+			http.Error(w, "Could not load gallery", http.StatusInternalServerError)
+			return
+		}
 	}
-	photos, err := s.db.PhotosForCollection(r.Context(), id)
+	if !isFace {
+		photos, err = s.db.PhotosForCollection(r.Context(), id)
+	}
 	if err != nil {
 		http.Error(w, "Could not load gallery", http.StatusInternalServerError)
 		return
@@ -2818,6 +3033,7 @@ func parseTemplates() (map[string]*template.Template, error) {
 		"cluster":      {"templates/base.html", "templates/cluster.html", "templates/gallery.html"},
 		"thisweek":     {"templates/base.html", "templates/thisweek.html", "templates/gallery.html"},
 		"events":       {"templates/base.html", "templates/events.html", "templates/gallery.html"},
+		"faces":        {"templates/base.html", "templates/faces.html", "templates/gallery.html"},
 	}
 	templates := make(map[string]*template.Template, len(pages))
 	for name, files := range pages {

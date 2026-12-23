@@ -310,11 +310,13 @@ func scanEvent(row rowScanner) (Event, error) {
 const eventColumns = `e.id, e.auto_name,
 	e.start_at, e.end_at, COUNT(ep.photo_id),
 	(SELECT ep2.photo_id FROM event_photos ep2 JOIN photos p ON p.id = ep2.photo_id
-	 WHERE ep2.event_id = e.id ORDER BY p.taken_at, p.id LIMIT 1), e.hidden`
+	 WHERE ep2.event_id = e.id AND p.missing = 0 ORDER BY p.taken_at, p.id LIMIT 1), e.hidden`
 
 func (d *DB) Events(ctx context.Context, hidden bool) ([]Event, error) {
 	rows, err := d.sql.QueryContext(ctx, `SELECT `+eventColumns+` FROM events e
-		JOIN event_photos ep ON ep.event_id = e.id WHERE e.hidden = ? GROUP BY e.id ORDER BY e.start_at DESC, e.id DESC`, hidden)
+		JOIN event_photos ep ON ep.event_id = e.id
+		JOIN photos visible ON visible.id = ep.photo_id AND visible.missing = 0
+		WHERE e.hidden = ? GROUP BY e.id ORDER BY e.start_at DESC, e.id DESC`, hidden)
 	if err != nil {
 		return nil, err
 	}
@@ -332,12 +334,14 @@ func (d *DB) Events(ctx context.Context, hidden bool) ([]Event, error) {
 
 func (d *DB) EventByID(ctx context.Context, id int64) (Event, error) {
 	return scanEvent(d.sql.QueryRowContext(ctx, `SELECT `+eventColumns+` FROM events e
-		JOIN event_photos ep ON ep.event_id = e.id WHERE e.id = ? GROUP BY e.id`, id))
+		JOIN event_photos ep ON ep.event_id = e.id
+		JOIN photos visible ON visible.id = ep.photo_id AND visible.missing = 0
+		WHERE e.id = ? GROUP BY e.id`, id))
 }
 
 func (d *DB) PhotosForEvent(ctx context.Context, id int64) ([]Photo, error) {
 	return d.queryPhotos(ctx, `SELECT `+photoColumns+` FROM photos
-		JOIN event_photos ep ON ep.photo_id = photos.id WHERE ep.event_id = ? ORDER BY taken_at, id`, id)
+		JOIN event_photos ep ON ep.photo_id = photos.id WHERE photos.missing = 0 AND ep.event_id = ? ORDER BY taken_at, id`, id)
 }
 
 func (s *Server) eventsPage(w http.ResponseWriter, r *http.Request) {

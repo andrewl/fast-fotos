@@ -484,7 +484,17 @@ func (s *Server) dlnaPhotosForContainer(ctx context.Context, objectID string) ([
 		if err != nil {
 			return nil, err
 		}
-		return s.db.PhotosForCollection(ctx, id)
+		photos, err := s.db.PhotosForCollection(ctx, id)
+		if err != nil {
+			return nil, err
+		}
+		available := photos[:0]
+		for _, photo := range photos {
+			if !photo.Missing {
+				available = append(available, photo)
+			}
+		}
+		return available, nil
 	}
 	if strings.HasPrefix(objectID, "search/") {
 		id, err := strconv.ParseInt(strings.TrimPrefix(objectID, "search/"), 10, 64)

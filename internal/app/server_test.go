@@ -5,6 +5,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"html"
 	"io"
 	"log/slog"
@@ -17,6 +18,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/andrewl/fast-fotos/internal/objects"
 )
 
 // TestParseTemplates tests parsing all embedded template files.
@@ -44,6 +47,268 @@ func TestRemoveSelectedGalleryPhoto(t *testing.T) {
 	}
 	if selected[19] {
 		t.Fatal("photo 19 remained selected")
+	}
+}
+
+type testModelDetector struct {
+	id      string
+	started chan struct{}
+	release chan struct{}
+	closed  chan struct{}
+}
+
+func (d *testModelDetector) DetectionID() string { return d.id }
+
+func (d *testModelDetector) Detect(ctx context.Context, _ []byte) ([]string, error) {
+	close(d.started)
+	select {
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	case <-d.release:
+		return []string{"New"}, nil
+	}
+}
+
+func (d *testModelDetector) Close() error {
+	close(d.closed)
+	return nil
+}
+
+func TestMaintenanceDetectorSwitch(t *testing.T) {
+	ctx := context.Background()
+	dbPath := filepath.Join(t.TempDir(), "test.db")
+	db, err := OpenDB(ctx, dbPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	now := time.Now().UTC()
+	if err := db.UpsertPhoto(ctx, PhotoRecord{Path: "photo.jpg", TakenAt: now, IndexedAt: now, Thumbnail: []byte{1}, MediaType: "photo"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.SetDetectedObjects(ctx, 1, []string{"Old"}, "previous"); err != nil {
+		t.Fatal(err)
+	}
+	old := &testModelDetector{id: "small:test", started: make(chan struct{}), release: make(chan struct{}), closed: make(chan struct{})}
+	next := &testModelDetector{id: "world:test", started: make(chan struct{}), release: make(chan struct{}), closed: make(chan struct{})}
+	server := &Server{db: db, detector: old, detectorName: "yolo11"}
+	server.detectorLoader = func(name string) (objects.Detector, error) {
+		if name != "yolo-world" {
+			t.Errorf("unexpected model load %q", name)
+		}
+		return next, nil
+	}
+	server.templates, err = parseTemplates()
+	if err != nil {
+		t.Fatal(err)
+	}
+	closed := false
+	t.Cleanup(func() {
+		if !closed {
+			server.Close()
+		}
+	})
+	routes := server.Routes()
+	page := httptest.NewRecorder()
+	routes.ServeHTTP(page, httptest.NewRequest(http.MethodGet, "/maintenance", nil))
+	if page.Code != http.StatusOK || !strings.Contains(page.Body.String(), `value="yolo11" selected`) ||
+		!strings.Contains(page.Body.String(), "YOLO-World Large") {
+		t.Fatalf("default maintenance page: %d %s", page.Code, page.Body.String())
+	}
+	if changed, err := server.changeDetector(ctx, "yolo11"); err != nil || changed {
+		t.Fatalf("same model changed = %v, %v", changed, err)
+	}
+	if photo, err := db.PhotoByID(ctx, 1); err != nil || len(photo.Objects) != 1 || photo.Objects[0] != "Old" {
+		t.Fatalf("same model altered labels: %+v, %v", photo, err)
+	}
+	server.startDetection()
+	select {
+	case <-old.started:
+	case <-time.After(5 * time.Second):
+		t.Fatal("old detection did not start")
+	}
+	req := httptest.NewRequest(http.MethodPost, "/maintenance/object-detector", strings.NewReader("detector=yolo-world"))
+	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	response := httptest.NewRecorder()
+	routes.ServeHTTP(response, req)
+	if response.Code != http.StatusSeeOther || response.Header().Get("Location") != "/maintenance?detector=changed" {
+		t.Fatalf("switch response: %d %s", response.Code, response.Body.String())
+	}
+	select {
+	case <-old.closed:
+	default:
+		t.Fatal("old detector was not closed")
+	}
+	select {
+	case <-next.started:
+	case <-time.After(5 * time.Second):
+		t.Fatal("new detection did not start")
+	}
+	if photo, err := db.PhotoByID(ctx, 1); err != nil || len(photo.Objects) != 0 {
+		t.Fatalf("labels not cleared before new inference: %+v, %v", photo, err)
+	}
+	if setting, err := db.objectDetectorSetting(ctx); err != nil || setting != "yolo-world" {
+		t.Fatalf("persisted setting = %q, %v", setting, err)
+	}
+	close(next.release)
+	deadline := time.Now().Add(5 * time.Second)
+	for {
+		photo, err := db.PhotoByID(ctx, 1)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(photo.Objects) == 1 && photo.Objects[0] == "New" {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("new detection did not save labels: %v", photo.Objects)
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	page = httptest.NewRecorder()
+	routes.ServeHTTP(page, httptest.NewRequest(http.MethodGet, "/maintenance", nil))
+	if !strings.Contains(page.Body.String(), `value="yolo-world" selected`) {
+		t.Fatalf("selected model missing from maintenance: %s", page.Body.String())
+	}
+	server.Close()
+	closed = true
+	restarted, err := NewServer(ctx, Config{DatabasePath: dbPath, PhotoRoot: t.TempDir(), ObjectDetector: "yolo11"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer restarted.Close()
+	if restarted.detectorName != "yolo-world" {
+		t.Fatalf("restart selected %q, want persisted yolo-world", restarted.detectorName)
+	}
+}
+
+func TestMaintenanceDetectorSwitchFailures(t *testing.T) {
+	ctx := context.Background()
+	db, err := OpenDB(ctx, filepath.Join(t.TempDir(), "test.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	now := time.Now().UTC()
+	if err := db.UpsertPhoto(ctx, PhotoRecord{Path: "photo.jpg", TakenAt: now, IndexedAt: now, MediaType: "photo"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.SetDetectedObjects(ctx, 1, []string{"Old"}, "small"); err != nil {
+		t.Fatal(err)
+	}
+	server := &Server{db: db, detectorName: "yolo11"}
+	t.Cleanup(server.Close)
+	server.templates, err = parseTemplates()
+	if err != nil {
+		t.Fatal(err)
+	}
+	loaded := 0
+	server.detectorLoader = func(string) (objects.Detector, error) {
+		loaded++
+		return nil, errors.New("model files missing")
+	}
+	for _, name := range []string{"invalid", "yolo-world"} {
+		req := httptest.NewRequest(http.MethodPost, "/maintenance/object-detector", strings.NewReader("detector="+name))
+		req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+		response := httptest.NewRecorder()
+		server.setObjectDetector(response, req)
+		if response.Code < 400 || !strings.Contains(response.Body.String(), "Existing labels and the selected model were not changed.") {
+			t.Fatalf("%s failure response = %d %s", name, response.Code, response.Body.String())
+		}
+	}
+	_, started := server.beginIndexing(ctx)
+	if !started {
+		t.Fatal("could not start indexing")
+	}
+	if changed, err := server.changeDetector(ctx, "yolo-world"); changed || !errors.Is(err, errDetectorIndexing) || loaded != 1 {
+		t.Fatalf("switch during indexing: changed=%v err=%v loads=%d", changed, err, loaded)
+	}
+	server.finishIndexing(0, nil)
+	next := &testModelDetector{id: "world:test", started: make(chan struct{}), release: make(chan struct{}), closed: make(chan struct{})}
+	server.detectorLoader = func(string) (objects.Detector, error) { return next, nil }
+	if _, err := db.sql.ExecContext(ctx, `CREATE TRIGGER reject_tag_clear BEFORE UPDATE OF objects ON photos BEGIN SELECT RAISE(ABORT, 'test failure'); END`); err != nil {
+		t.Fatal(err)
+	}
+	if changed, err := server.changeDetector(ctx, "yolo-world"); changed || err == nil {
+		t.Fatalf("database failure: changed=%v err=%v", changed, err)
+	}
+	select {
+	case <-next.closed:
+	default:
+		t.Fatal("failed switch did not close new detector")
+	}
+	server.stopDetection()
+	if setting, err := db.objectDetectorSetting(ctx); err != nil || setting != "" || server.detectorName != "yolo11" {
+		t.Fatalf("failed switch changed setting: database=%q server=%q err=%v", setting, server.detectorName, err)
+	}
+	if photo, err := db.PhotoByID(ctx, 1); err != nil || len(photo.Objects) != 1 || photo.Objects[0] != "Old" {
+		t.Fatalf("failed switch altered labels: %+v, %v", photo, err)
+	}
+}
+
+func TestDetectorSwitchSerializesIndexing(t *testing.T) {
+	ctx := context.Background()
+	db, err := OpenDB(ctx, filepath.Join(t.TempDir(), "test.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	server := &Server{db: db, detectorName: "yolo11"}
+	t.Cleanup(server.Close)
+	loading := make(chan struct{})
+	finishLoading := make(chan struct{})
+	world := &testModelDetector{id: "world:test", started: make(chan struct{}), release: make(chan struct{}), closed: make(chan struct{})}
+	small := &testModelDetector{id: "small:test", started: make(chan struct{}), release: make(chan struct{}), closed: make(chan struct{})}
+	server.detectorLoader = func(name string) (objects.Detector, error) {
+		if name == "yolo-world" {
+			close(loading)
+			<-finishLoading
+			return world, nil
+		}
+		return small, nil
+	}
+	switchDone := make(chan error, 1)
+	go func() {
+		_, err := server.changeDetector(ctx, "yolo-world")
+		switchDone <- err
+	}()
+	<-loading
+	indexEntered := make(chan struct{})
+	finishIndex := make(chan struct{})
+	indexStarted := make(chan bool, 1)
+	go func() {
+		indexStarted <- server.startIndexing(func(context.Context) (int, error) {
+			close(indexEntered)
+			<-finishIndex
+			return 0, nil
+		})
+	}()
+	select {
+	case <-indexStarted:
+		t.Fatal("indexing started while model was loading")
+	case <-time.After(100 * time.Millisecond):
+	}
+	close(finishLoading)
+	if err := <-switchDone; err != nil {
+		t.Fatal(err)
+	}
+	if !<-indexStarted {
+		t.Fatal("indexing did not start after model switch")
+	}
+	<-indexEntered
+	if changed, err := server.changeDetector(ctx, "yolo11"); changed || !errors.Is(err, errDetectorIndexing) {
+		t.Fatalf("switch during indexing: changed=%v err=%v", changed, err)
+	}
+	close(finishIndex)
+	deadline := time.Now().Add(5 * time.Second)
+	for server.currentIndexProgress().Active {
+		if time.Now().After(deadline) {
+			t.Fatal("indexing did not finish")
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	if changed, err := server.changeDetector(ctx, "yolo11"); !changed || err != nil {
+		t.Fatalf("switch after indexing: changed=%v err=%v", changed, err)
+	}
+	if setting, err := db.objectDetectorSetting(ctx); err != nil || setting != "yolo11" {
+		t.Fatalf("final setting = %q, %v", setting, err)
 	}
 }
 

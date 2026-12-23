@@ -487,7 +487,11 @@ func (s *Server) assessQuality(ctx context.Context) {
 
 // detectObjects runs object detection on photos that have not been processed yet, until none remain or ctx is cancelled.
 func (s *Server) detectObjects(ctx context.Context) {
-	total, err := s.db.PendingDetectionCount(ctx)
+	detectorID := ""
+	if detector, ok := s.detector.(interface{ DetectionID() string }); ok {
+		detectorID = detector.DetectionID()
+	}
+	total, err := s.db.PendingDetectionCount(ctx, detectorID)
 	if err != nil {
 		if ctx.Err() == nil {
 			slog.Error("count photos pending detection", "error", err)
@@ -499,7 +503,7 @@ func (s *Server) detectObjects(ctx context.Context) {
 	var afterID int64
 	detected := 0
 	for {
-		batch, err := s.db.NextPendingDetections(ctx, afterID, 50)
+		batch, err := s.db.NextPendingDetections(ctx, afterID, 50, detectorID)
 		if err != nil {
 			if ctx.Err() == nil {
 				slog.Error("list photos pending detection", "error", err)
@@ -519,6 +523,10 @@ func (s *Server) detectObjects(ctx context.Context) {
 			}
 			afterID = p.ID
 			labels := []string{}
+			if len(p.Thumbnail) == 0 && (detectorID != "" || p.PreviouslyDetected) {
+				slog.Warn("object detection skipped: photo has no thumbnail", "path", p.Path)
+				continue
+			}
 			if len(p.Thumbnail) > 0 {
 				found, err := s.detector.Detect(ctx, p.Thumbnail)
 				if err != nil {
@@ -532,7 +540,7 @@ func (s *Server) detectObjects(ctx context.Context) {
 					labels = found
 				}
 			}
-			if err := s.db.SetDetectedObjects(ctx, p.ID, labels); err != nil {
+			if err := s.db.SetDetectedObjects(ctx, p.ID, labels, detectorID); err != nil {
 				if ctx.Err() == nil {
 					slog.Error("save detected objects", "path", p.Path, "error", err)
 				}

@@ -26,6 +26,7 @@ const SelectedCollectionID int64 = 0
 
 // ErrProtectedCollection is returned when attempting to delete the selected collection.
 var ErrProtectedCollection = errors.New("the selected collection cannot be deleted")
+var errFaceCollection = errors.New("face collections are managed on the faces page")
 
 // SavedSearch represents criteria persisted for later reuse.
 type SavedSearch struct {
@@ -115,6 +116,9 @@ func (d *DB) migrate(ctx context.Context) error {
 		)`, `CREATE TABLE IF NOT EXISTS index_state (
 			id INTEGER PRIMARY KEY CHECK (id = 1),
 			last_indexed_at TEXT NOT NULL
+		)`, `CREATE TABLE IF NOT EXISTS app_settings (
+			key TEXT PRIMARY KEY,
+			value TEXT NOT NULL
 		)`, `CREATE TABLE IF NOT EXISTS file_hash_cache (
 			path TEXT PRIMARY KEY,
 			size INTEGER NOT NULL,
@@ -129,6 +133,25 @@ func (d *DB) migrate(ctx context.Context) error {
 			collection_id INTEGER NOT NULL REFERENCES collections(id) ON DELETE CASCADE,
 			photo_path TEXT NOT NULL REFERENCES photos(path) ON UPDATE CASCADE,
 			PRIMARY KEY (collection_id, photo_path)
+		)`, `CREATE TABLE IF NOT EXISTS face_people (
+			collection_id INTEGER PRIMARY KEY REFERENCES collections(id) ON DELETE CASCADE,
+			name TEXT NOT NULL DEFAULT ''
+		)`, `CREATE TABLE IF NOT EXISTS face_detections (
+			id INTEGER PRIMARY KEY AUTOINCREMENT,
+			photo_id INTEGER NOT NULL REFERENCES photos(id) ON DELETE CASCADE,
+			person_id INTEGER NOT NULL REFERENCES face_people(collection_id) ON DELETE CASCADE,
+			left INTEGER NOT NULL,
+			top INTEGER NOT NULL,
+			right INTEGER NOT NULL,
+			bottom INTEGER NOT NULL,
+			embedding BLOB NOT NULL,
+			crop BLOB NOT NULL,
+			model_id TEXT NOT NULL
+		)`, `CREATE INDEX IF NOT EXISTS face_detections_person_idx ON face_detections (person_id, photo_id)`,
+		`CREATE TABLE IF NOT EXISTS face_scans (
+			photo_id INTEGER PRIMARY KEY REFERENCES photos(id) ON DELETE CASCADE,
+			content_hash TEXT NOT NULL,
+			model_id TEXT NOT NULL
 		)`, `CREATE TABLE IF NOT EXISTS events (
 			id INTEGER PRIMARY KEY AUTOINCREMENT,
 			auto_name TEXT NOT NULL,
@@ -183,6 +206,9 @@ func (d *DB) migrate(ctx context.Context) error {
 	if err := d.addColumnIfMissing(ctx, "photos", "objects_detected_at", "TEXT"); err != nil {
 		return err
 	}
+	if err := d.addColumnIfMissing(ctx, "photos", "objects_detector", "TEXT NOT NULL DEFAULT ''"); err != nil {
+		return err
+	}
 	for _, column := range []struct{ name, definition string }{
 		{"sharpness_score", "REAL"}, {"exposure_score", "REAL"}, {"contrast_score", "REAL"},
 		{"brisque_score", "REAL"}, {"quality_assessed_at", "TEXT"},
@@ -212,6 +238,31 @@ func (d *DB) migrate(ctx context.Context) error {
 		return fmt.Errorf("migrate database: %w", err)
 	}
 	return nil
+}
+
+func (d *DB) objectDetectorSetting(ctx context.Context) (string, error) {
+	var value string
+	err := d.sql.QueryRowContext(ctx, `SELECT value FROM app_settings WHERE key = 'object_detector'`).Scan(&value)
+	if errors.Is(err, sql.ErrNoRows) {
+		return "", nil
+	}
+	return value, err
+}
+
+func (d *DB) changeObjectDetector(ctx context.Context, detector string) error {
+	tx, err := d.sql.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	if _, err := tx.ExecContext(ctx, `INSERT INTO app_settings (key, value) VALUES ('object_detector', ?)
+		ON CONFLICT(key) DO UPDATE SET value = excluded.value`, detector); err != nil {
+		return err
+	}
+	if _, err := tx.ExecContext(ctx, `UPDATE photos SET objects = '[]', objects_detected_at = NULL, objects_detector = ''`); err != nil {
+		return err
+	}
+	return tx.Commit()
 }
 
 func (d *DB) migrateCollectionPhotoPaths(ctx context.Context) error {
@@ -615,7 +666,8 @@ func (d *DB) DeleteMissingPhotos(ctx context.Context, existing []string) (int64,
 	return removed, tx.Commit()
 }
 
-// UpsertPhoto inserts or updates a photo record keyed by path. A nil thumbnail keeps any existing one.
+// UpsertPhoto inserts or updates a photo record keyed by path, clearing old object tags.
+// A nil thumbnail keeps any existing one.
 func (d *DB) UpsertPhoto(ctx context.Context, p PhotoRecord) error {
 	var thumbnail any
 	if len(p.Thumbnail) > 0 {
@@ -639,7 +691,7 @@ func (d *DB) UpsertPhoto(ctx context.Context, p PhotoRecord) error {
 			settlement = excluded.settlement, region = excluded.region, country = excluded.country,
 			camera_model = excluded.camera_model, focal_length = excluded.focal_length,
 			flash_fired = excluded.flash_fired, dominant_colors = excluded.dominant_colors,
-			media_type = excluded.media_type, duration_seconds = excluded.duration_seconds, indexed_at = excluded.indexed_at, day_of_year = excluded.day_of_year, golden_hour = NULL, objects_detected_at = NULL, quality_assessed_at = NULL`,
+			media_type = excluded.media_type, duration_seconds = excluded.duration_seconds, indexed_at = excluded.indexed_at, day_of_year = excluded.day_of_year, golden_hour = NULL, objects = '[]', objects_detected_at = NULL, objects_detector = '', quality_assessed_at = NULL`,
 		p.Path, p.ContentHash, p.RawPath, formatTime(p.TakenAt), p.Latitude, p.Longitude, x, y, thumbnail, p.Location, p.LocationSource,
 		p.Settlement, p.Region, p.Country, p.CameraModel, p.FocalLength, p.FlashFired,
 		encodeStrings(p.DominantColors), p.MediaType, p.DurationSeconds,
@@ -657,22 +709,23 @@ func (d *DB) DeleteGallery(ctx context.Context, id int64) error {
 
 // PendingDetection is a photo awaiting object detection.
 type PendingDetection struct {
-	ID        int64
-	Path      string
-	Thumbnail []byte
+	ID                 int64
+	Path               string
+	Thumbnail          []byte
+	PreviouslyDetected bool
 }
 
 // PendingDetectionCount returns the number of photos awaiting object detection.
-func (d *DB) PendingDetectionCount(ctx context.Context) (int, error) {
+func (d *DB) PendingDetectionCount(ctx context.Context, detector string) (int, error) {
 	var count int
-	err := d.sql.QueryRowContext(ctx, `SELECT COUNT(*) FROM photos WHERE objects_detected_at IS NULL`).Scan(&count)
+	err := d.sql.QueryRowContext(ctx, `SELECT COUNT(*) FROM photos WHERE missing = 0 AND (objects_detected_at IS NULL OR objects_detector != ?)`, detector).Scan(&count)
 	return count, err
 }
 
 // NextPendingDetections returns up to limit photos with id > afterID whose object detection has not run.
-func (d *DB) NextPendingDetections(ctx context.Context, afterID int64, limit int) ([]PendingDetection, error) {
-	rows, err := d.sql.QueryContext(ctx, `SELECT id, path, thumbnail FROM photos
-		WHERE objects_detected_at IS NULL AND id > ? ORDER BY id LIMIT ?`, afterID, limit)
+func (d *DB) NextPendingDetections(ctx context.Context, afterID int64, limit int, detector string) ([]PendingDetection, error) {
+	rows, err := d.sql.QueryContext(ctx, `SELECT id, path, thumbnail, objects_detected_at IS NOT NULL FROM photos
+		WHERE missing = 0 AND (objects_detected_at IS NULL OR objects_detector != ?) AND id > ? ORDER BY id LIMIT ?`, detector, afterID, limit)
 	if err != nil {
 		return nil, err
 	}
@@ -680,7 +733,7 @@ func (d *DB) NextPendingDetections(ctx context.Context, afterID int64, limit int
 	var pending []PendingDetection
 	for rows.Next() {
 		var p PendingDetection
-		if err := rows.Scan(&p.ID, &p.Path, &p.Thumbnail); err != nil {
+		if err := rows.Scan(&p.ID, &p.Path, &p.Thumbnail, &p.PreviouslyDetected); err != nil {
 			return nil, err
 		}
 		pending = append(pending, p)
@@ -689,23 +742,23 @@ func (d *DB) NextPendingDetections(ctx context.Context, afterID int64, limit int
 }
 
 // SetDetectedObjects stores detection results and marks detection as done for a photo.
-func (d *DB) SetDetectedObjects(ctx context.Context, id int64, labels []string) error {
-	_, err := d.sql.ExecContext(ctx, `UPDATE photos SET objects = ?, objects_detected_at = ? WHERE id = ?`,
-		encodeStrings(labels), formatTime(time.Now().UTC()), id)
+func (d *DB) SetDetectedObjects(ctx context.Context, id int64, labels []string, detector string) error {
+	_, err := d.sql.ExecContext(ctx, `UPDATE photos SET objects = ?, objects_detected_at = ?, objects_detector = ? WHERE id = ?`,
+		encodeStrings(labels), formatTime(time.Now().UTC()), detector, id)
 	return err
 }
 
 // PendingQualityCount returns the number of photos awaiting quality assessment.
 func (d *DB) PendingQualityCount(ctx context.Context) (int, error) {
 	var count int
-	err := d.sql.QueryRowContext(ctx, `SELECT COUNT(*) FROM photos WHERE quality_assessed_at IS NULL`).Scan(&count)
+	err := d.sql.QueryRowContext(ctx, `SELECT COUNT(*) FROM photos WHERE missing = 0 AND quality_assessed_at IS NULL`).Scan(&count)
 	return count, err
 }
 
 // NextPendingQuality returns up to limit photos with id > afterID whose quality assessment has not run.
 func (d *DB) NextPendingQuality(ctx context.Context, afterID int64, limit int) ([]PendingDetection, error) {
 	rows, err := d.sql.QueryContext(ctx, `SELECT id, path, thumbnail FROM photos
-		WHERE quality_assessed_at IS NULL AND id > ? ORDER BY id LIMIT ?`, afterID, limit)
+		WHERE missing = 0 AND quality_assessed_at IS NULL AND id > ? ORDER BY id LIMIT ?`, afterID, limit)
 	if err != nil {
 		return nil, err
 	}
@@ -748,14 +801,14 @@ func (d *DB) DeriveNearbyLocations(ctx context.Context) error {
 				) AS rn
 			FROM photos AS target
 			JOIN photos AS source
-				ON source.id <> target.id
+				ON source.id <> target.id AND source.missing = 0
 				AND source.location IS NOT NULL AND source.location <> ''
 				AND source.location_source = 'extracted'
 				AND source.latitude IS NOT NULL AND source.longitude IS NOT NULL
 				AND source.latitude <> 0 AND source.longitude <> 0
 				AND source.taken_at BETWEEN strftime('%Y-%m-%d %H:%M:%f000', target.taken_at, '-1 hour')
 					AND strftime('%Y-%m-%d %H:%M:%f000', target.taken_at, '+1 hour')
-			WHERE (target.location IS NULL OR target.location = ''
+			WHERE target.missing = 0 AND (target.location IS NULL OR target.location = ''
 					OR target.latitude IS NULL OR target.longitude IS NULL
 					OR target.latitude = 0 OR target.longitude = 0)
 				AND target.location_source IS NOT 'extracted'
@@ -809,32 +862,32 @@ func (d *DB) DeriveNearbyLocations(ctx context.Context) error {
 
 // CameraModels returns distinct camera models.
 func (d *DB) CameraModels(ctx context.Context) ([]string, error) {
-	return d.queryStrings(ctx, `SELECT DISTINCT camera_model FROM photos WHERE camera_model IS NOT NULL AND camera_model <> '' ORDER BY camera_model`)
+	return d.queryStrings(ctx, `SELECT DISTINCT camera_model FROM photos WHERE missing = 0 AND camera_model IS NOT NULL AND camera_model <> '' ORDER BY camera_model`)
 }
 
 // FocalLengths returns distinct focal lengths formatted as text.
 func (d *DB) FocalLengths(ctx context.Context) ([]string, error) {
-	return d.queryStrings(ctx, `SELECT DISTINCT printf('%g', focal_length) FROM photos WHERE focal_length IS NOT NULL ORDER BY focal_length`)
+	return d.queryStrings(ctx, `SELECT DISTINCT printf('%g', focal_length) FROM photos WHERE missing = 0 AND focal_length IS NOT NULL ORDER BY focal_length`)
 }
 
 // Labels returns distinct detected object labels.
 func (d *DB) Labels(ctx context.Context) ([]string, error) {
-	return d.queryStrings(ctx, `SELECT DISTINCT j.value FROM photos, json_each(photos.objects) AS j ORDER BY 1`)
+	return d.queryStrings(ctx, `SELECT DISTINCT j.value FROM photos, json_each(photos.objects) AS j WHERE photos.missing = 0 ORDER BY 1`)
 }
 
 // Colors returns distinct dominant colors.
 func (d *DB) Colors(ctx context.Context) ([]string, error) {
-	return d.queryStrings(ctx, `SELECT DISTINCT j.value FROM photos, json_each(photos.dominant_colors) AS j ORDER BY 1`)
+	return d.queryStrings(ctx, `SELECT DISTINCT j.value FROM photos, json_each(photos.dominant_colors) AS j WHERE photos.missing = 0 ORDER BY 1`)
 }
 
 // SearchLocations loads distinct settlement and region filter choices for the search view.
 func (d *DB) SearchLocations(ctx context.Context) ([]SearchLocation, error) {
 	rows, err := d.sql.QueryContext(ctx, `SELECT DISTINCT 'settlement:' || settlement, settlement,
 		concat_ws(', ', settlement, region, country), settlement, region
-		FROM photos WHERE settlement IS NOT NULL AND settlement <> ''
+		FROM photos WHERE missing = 0 AND settlement IS NOT NULL AND settlement <> ''
 		UNION
 		SELECT DISTINCT 'region:' || region, region, concat_ws(', ', region, country), '', region
-		FROM photos WHERE region IS NOT NULL AND region <> ''
+		FROM photos WHERE missing = 0 AND region IS NOT NULL AND region <> ''
 	ORDER BY 3`)
 	if err != nil {
 		return nil, err
@@ -890,7 +943,7 @@ func validQualityBand(column, value string) bool {
 func (d *DB) SearchPhotos(ctx context.Context, search SearchData) ([]Photo, error) {
 	query := `SELECT ` + photoColumns + `
 		FROM photos
-		WHERE (?1 = '' OR taken_at >= ?1)
+		WHERE missing = 0 AND (?1 = '' OR taken_at >= ?1)
 		AND (?2 = '' OR taken_at < date(?2, '+1 day'))
 		AND (?3 = '' OR EXISTS (SELECT 1 FROM json_each(photos.objects) WHERE value = ?3))
 		AND (?4 = '' OR camera_model = ?4)
@@ -928,10 +981,10 @@ func (d *DB) SearchPhotos(ctx context.Context, search SearchData) ([]Photo, erro
 // LocationGroups returns all settlement and region names with photo counts.
 func (d *DB) LocationGroups(ctx context.Context) ([]LocationGroup, error) {
 	rows, err := d.sql.QueryContext(ctx, `SELECT 'settlement', settlement, COUNT(*) FROM photos
-		WHERE settlement IS NOT NULL AND settlement <> '' GROUP BY settlement
+		WHERE missing = 0 AND settlement IS NOT NULL AND settlement <> '' GROUP BY settlement
 		UNION ALL
 		SELECT 'region', region, COUNT(*) FROM photos
-		WHERE region IS NOT NULL AND region <> '' GROUP BY region
+		WHERE missing = 0 AND region IS NOT NULL AND region <> '' GROUP BY region
 	ORDER BY 2`)
 	if err != nil {
 		return nil, err
@@ -952,7 +1005,7 @@ func (d *DB) LocationGroups(ctx context.Context) ([]LocationGroup, error) {
 func (d *DB) LocationBounds(ctx context.Context, settlement, region string) (*MapBounds, error) {
 	var minLat, minLng, maxLat, maxLng *float64
 	err := d.sql.QueryRowContext(ctx, `SELECT MIN(latitude), MIN(longitude), MAX(latitude), MAX(longitude)
-		FROM photos WHERE (?1 = '' OR settlement = ?1) AND (?2 = '' OR region = ?2)
+		FROM photos WHERE missing = 0 AND (?1 = '' OR settlement = ?1) AND (?2 = '' OR region = ?2)
 		AND latitude IS NOT NULL AND longitude IS NOT NULL`, settlement, region).
 		Scan(&minLat, &minLng, &maxLat, &maxLng)
 	if err != nil {
@@ -972,12 +1025,12 @@ func (d *DB) PlaceBounds(ctx context.Context, place string) (kind string, bounds
 	}
 	var minLat, minLng, maxLat, maxLng *float64
 	err = d.sql.QueryRowContext(ctx, `SELECT
-		CASE WHEN EXISTS (SELECT 1 FROM photos WHERE settlement = ?) THEN 'settlement'
-		     WHEN EXISTS (SELECT 1 FROM photos WHERE region = ?) THEN 'region'
+		CASE WHEN EXISTS (SELECT 1 FROM photos WHERE missing = 0 AND settlement = ?) THEN 'settlement'
+		     WHEN EXISTS (SELECT 1 FROM photos WHERE missing = 0 AND region = ?) THEN 'region'
 		     ELSE '' END,
 		MIN(latitude), MIN(longitude), MAX(latitude), MAX(longitude)
 		FROM photos
-		WHERE (settlement = ? OR region = ?)
+		WHERE missing = 0 AND (settlement = ? OR region = ?)
 		  AND latitude IS NOT NULL AND longitude IS NOT NULL`,
 		place, place, place, place).Scan(&kind, &minLat, &minLng, &maxLat, &maxLng)
 	if err != nil {
@@ -994,7 +1047,7 @@ func (d *DB) MapPoints(ctx context.Context, minLat, maxLat, minLng, maxLng, cell
 	rows, err := d.sql.QueryContext(ctx, `SELECT AVG(latitude), AVG(longitude), COUNT(*), MIN(id),
 		MIN(latitude), MIN(longitude), MAX(latitude), MAX(longitude)
 		FROM photos
-		WHERE latitude BETWEEN ?1 AND ?2 AND longitude BETWEEN ?3 AND ?4
+		WHERE missing = 0 AND latitude BETWEEN ?1 AND ?2 AND longitude BETWEEN ?3 AND ?4
 		AND (?6 = '' OR settlement = ?6) AND (?7 = '' OR region = ?7)
 		GROUP BY CAST(floor((latitude + 90) / ?5) AS INTEGER), CAST(floor((longitude + 180) / ?5) AS INTEGER)
 		ORDER BY MIN(id) LIMIT 10000`, minLat, maxLat, minLng, maxLng, cellSize, settlement, region)
@@ -1018,7 +1071,7 @@ func (d *DB) MapPoints(ctx context.Context, minLat, maxLat, minLng, maxLng, cell
 func (d *DB) MapPointForPhoto(ctx context.Context, photoID int64) ([]mapPoint, error) {
 	rows, err := d.sql.QueryContext(ctx, `SELECT latitude, longitude, 1, id,
 		latitude, longitude, latitude, longitude
-		FROM photos WHERE id = ? AND latitude IS NOT NULL AND longitude IS NOT NULL
+		FROM photos WHERE missing = 0 AND id = ? AND latitude IS NOT NULL AND longitude IS NOT NULL
 		AND NOT (latitude = 0 AND longitude = 0)`, photoID)
 	if err != nil {
 		return nil, err
@@ -1044,7 +1097,7 @@ func (d *DB) MapPointsForPhotos(ctx context.Context, photoIDs []int64) ([]mapPoi
 	placeholders, args := idPlaceholders(photoIDs)
 	rows, err := d.sql.QueryContext(ctx, `SELECT latitude, longitude, 1, id,
 		latitude, longitude, latitude, longitude
-		FROM photos WHERE id IN (`+placeholders+`)
+		FROM photos WHERE missing = 0 AND id IN (`+placeholders+`)
 		AND latitude IS NOT NULL AND longitude IS NOT NULL
 		AND NOT (latitude = 0 AND longitude = 0)
 		ORDER BY taken_at ASC, id ASC LIMIT 10000`, args...)
@@ -1072,7 +1125,7 @@ func (d *DB) ClusterPointsForPhotos(ctx context.Context, photoIDs []int64) ([]ma
 	placeholders, args := idPlaceholders(photoIDs)
 	rows, err := d.sql.QueryContext(ctx, `SELECT id, latitude, longitude, path,
 		strftime('%Y-%m-%dT%H:%M:%SZ', taken_at), COALESCE(location, '')
-		FROM photos WHERE id IN (`+placeholders+`)
+		FROM photos WHERE missing = 0 AND id IN (`+placeholders+`)
 		AND latitude IS NOT NULL AND longitude IS NOT NULL
 		AND NOT (latitude = 0 AND longitude = 0)
 		ORDER BY taken_at ASC, id ASC LIMIT 10000`, args...)
@@ -1096,7 +1149,7 @@ func (d *DB) ClusterPointsForPhotos(ctx context.Context, photoIDs []int64) ([]ma
 func (d *DB) ClusterPointForPhoto(ctx context.Context, photoID int64) ([]mapPoint, error) {
 	rows, err := d.sql.QueryContext(ctx, `SELECT id, latitude, longitude, path,
 		strftime('%Y-%m-%dT%H:%M:%SZ', taken_at), COALESCE(location, '')
-		FROM photos WHERE id = ? AND latitude IS NOT NULL AND longitude IS NOT NULL
+		FROM photos WHERE missing = 0 AND id = ? AND latitude IS NOT NULL AND longitude IS NOT NULL
 		AND NOT (latitude = 0 AND longitude = 0)`, photoID)
 	if err != nil {
 		return nil, err
@@ -1119,7 +1172,7 @@ func (d *DB) ClusterPoints(ctx context.Context, minLat, maxLat, minLng, maxLng f
 	rows, err := d.sql.QueryContext(ctx, `SELECT id, latitude, longitude, path,
 		strftime('%Y-%m-%dT%H:%M:%SZ', taken_at), COALESCE(location, '')
 		FROM photos
-		WHERE latitude BETWEEN ?1 AND ?2 AND longitude BETWEEN ?3 AND ?4
+		WHERE missing = 0 AND latitude BETWEEN ?1 AND ?2 AND longitude BETWEEN ?3 AND ?4
 		ORDER BY taken_at ASC, id ASC LIMIT 10000`, minLat, maxLat, minLng, maxLng)
 	if err != nil {
 		return nil, err
@@ -1140,14 +1193,14 @@ func (d *DB) ClusterPoints(ctx context.Context, minLat, maxLat, minLng, maxLng f
 func (d *DB) PhotosInBounds(ctx context.Context, minLat, maxLat, minLng, maxLng float64) ([]Photo, error) {
 	return d.queryPhotos(ctx, `SELECT `+photoColumns+`
 		FROM photos
-		WHERE latitude BETWEEN ?1 AND ?2 AND longitude BETWEEN ?3 AND ?4
+		WHERE missing = 0 AND latitude BETWEEN ?1 AND ?2 AND longitude BETWEEN ?3 AND ?4
 		ORDER BY taken_at ASC, id ASC LIMIT 10000`, minLat, maxLat, minLng, maxLng)
 }
 
 // Months returns all capture months (YYYY-MM) with photo counts, newest first.
 func (d *DB) Months(ctx context.Context) ([]Month, error) {
 	rows, err := d.sql.QueryContext(ctx, `SELECT strftime('%Y-%m', taken_at), COUNT(*)
-		FROM photos GROUP BY 1 ORDER BY 1 DESC`)
+		FROM photos WHERE missing = 0 GROUP BY 1 ORDER BY 1 DESC`)
 	if err != nil {
 		return nil, err
 	}
@@ -1170,13 +1223,13 @@ func (d *DB) PhotosForMonth(ctx context.Context, month string) ([]Photo, error) 
 		return nil, err
 	}
 	return d.queryPhotos(ctx, `SELECT `+photoColumns+` FROM photos
-		WHERE taken_at >= ? AND taken_at < ? ORDER BY taken_at ASC`,
+		WHERE missing = 0 AND taken_at >= ? AND taken_at < ? ORDER BY taken_at ASC`,
 		formatTime(start), formatTime(start.AddDate(0, 1, 0)))
 }
 
 // PhotoIDsForDayRange returns IDs of photos whose day_of_year is in (startDay, endDay].
 func (d *DB) PhotoIDsForDayRange(ctx context.Context, startDay, endDay int) ([]int64, error) {
-	rows, err := d.sql.QueryContext(ctx, `SELECT id FROM photos WHERE day_of_year > ? AND day_of_year <= ? ORDER BY taken_at ASC`, startDay, endDay)
+	rows, err := d.sql.QueryContext(ctx, `SELECT id FROM photos WHERE missing = 0 AND day_of_year > ? AND day_of_year <= ? ORDER BY taken_at ASC`, startDay, endDay)
 	if err != nil {
 		return nil, err
 	}
@@ -1201,7 +1254,7 @@ func (d *DB) PhotosByIDs(ctx context.Context, ids []int64) ([]Photo, error) {
 	}
 	placeholders, args := idPlaceholders(ids)
 	rows, err := d.sql.QueryContext(ctx, `SELECT `+photoColumns+`, media_type, COALESCE(day_of_year, 0), COALESCE(golden_hour, 0)
-		FROM photos WHERE id IN (`+placeholders+`)`, args...)
+		FROM photos WHERE missing = 0 AND id IN (`+placeholders+`)`, args...)
 	if err != nil {
 		slog.Error("Error querying photos by IDs: ", "err", err)
 		return nil, err
@@ -1288,6 +1341,7 @@ func (d *DB) PhotoFilePaths(ctx context.Context, ids []int64) ([]PhotoFilePath, 
 func (d *DB) Collections(ctx context.Context) ([]Collection, error) {
 	rows, err := d.sql.QueryContext(ctx, `SELECT g.id, g.name, g.description, COUNT(gp.photo_path)
 		FROM collections g LEFT JOIN collection_photos gp ON gp.collection_id = g.id
+		WHERE NOT EXISTS (SELECT 1 FROM face_people fp WHERE fp.collection_id = g.id)
 		GROUP BY g.id ORDER BY g.name ASC`)
 	if err != nil {
 		slog.Error("Error querying collections: ", "err", err)
@@ -1339,7 +1393,8 @@ func (d *DB) CollectionByID(ctx context.Context, id int64) (Collection, error) {
 
 // UpdateGalleryDescription updates an existing user gallery's text.
 func (d *DB) UpdateGalleryDescription(ctx context.Context, id int64, description string) error {
-	result, err := d.sql.ExecContext(ctx, `UPDATE collections SET description = ? WHERE id = ? AND id <> ?`,
+	result, err := d.sql.ExecContext(ctx, `UPDATE collections SET description = ? WHERE id = ? AND id <> ?
+		AND NOT EXISTS (SELECT 1 FROM face_people WHERE collection_id = collections.id)`,
 		description, id, SelectedCollectionID)
 	if err != nil {
 		return err
@@ -1476,7 +1531,7 @@ func (d *DB) SimilarPhotos(ctx context.Context, targetID int64, limit int) ([]Ph
 	}
 	return d.queryPhotos(ctx, `
 		WITH target AS (
-			SELECT id, objects, dominant_colors FROM photos WHERE id = ?
+			SELECT id, objects, dominant_colors FROM photos WHERE missing = 0 AND id = ?
 		),
 		ranked AS (
 			SELECT p.id,
@@ -1493,7 +1548,7 @@ func (d *DB) SimilarPhotos(ctx context.Context, targetID int64, limit int) ([]Ph
 						ON candidate_color.value = target_color.value
 				), 0) AS color_matches
 			FROM photos p CROSS JOIN target
-			WHERE p.id != target.id
+			WHERE p.missing = 0 AND p.id != target.id
 		)
 		SELECT p.id, p.path, COALESCE(p.raw_path, ''), p.taken_at, p.latitude, p.longitude,
 			COALESCE(p.location, ''), p.camera_model, p.focal_length, p.flash_fired,
@@ -1519,14 +1574,14 @@ func (d *DB) NearPhotos(ctx context.Context, targetID int64, limit int) ([]Photo
 	}
 	return d.queryPhotos(ctx, `
 		WITH target AS (
-			SELECT x, y FROM photos WHERE id = ? AND x IS NOT NULL AND y IS NOT NULL
+			SELECT x, y FROM photos WHERE missing = 0 AND id = ? AND x IS NOT NULL AND y IS NOT NULL
 		),
 		ranked AS (
 			SELECT p.id,
 				SQRT((p.x - target.x) * (p.x - target.x) +
 					(p.y - target.y) * (p.y - target.y)) AS distance_metres
 			FROM photos p CROSS JOIN target
-			WHERE p.id != ? AND p.x IS NOT NULL AND p.y IS NOT NULL
+			WHERE p.missing = 0 AND p.id != ? AND p.x IS NOT NULL AND p.y IS NOT NULL
 				AND SQRT((p.x - target.x) * (p.x - target.x) +
 					(p.y - target.y) * (p.y - target.y)) <= 50000
 		)
@@ -1543,7 +1598,7 @@ func (d *DB) NearPhotos(ctx context.Context, targetID int64, limit int) ([]Photo
 func (d *DB) RandomPhotoID(ctx context.Context) (int64, error) {
 	var id int64
 	err := d.sql.QueryRowContext(ctx,
-		`SELECT id FROM photos ORDER BY RANDOM() LIMIT 1`).Scan(&id)
+		`SELECT id FROM photos WHERE missing = 0 ORDER BY RANDOM() LIMIT 1`).Scan(&id)
 	return id, err
 }
 
@@ -1558,7 +1613,7 @@ func (d *DB) RandomCollectionPhotos(ctx context.Context, targetID int64) ([]Phot
 	}
 
 	rows, err := d.sql.QueryContext(ctx,
-		`SELECT id FROM photos WHERE id != ? ORDER BY RANDOM() LIMIT 2`, targetID)
+		`SELECT id FROM photos WHERE missing = 0 AND id != ? ORDER BY RANDOM() LIMIT 2`, targetID)
 	if err != nil {
 		return nil, err
 	}
@@ -1599,6 +1654,11 @@ func (d *DB) AddPhotosToCollection(ctx context.Context, collectionID int64, phot
 	if len(photoIDs) == 0 {
 		return 0, nil
 	}
+	if managed, err := d.isFaceCollection(ctx, collectionID); err != nil {
+		return 0, err
+	} else if managed {
+		return 0, errFaceCollection
+	}
 	placeholders, args := idPlaceholders(photoIDs)
 	result, err := d.sql.ExecContext(ctx, `INSERT OR IGNORE INTO collection_photos (collection_id, photo_path)
 		SELECT ?, path FROM photos WHERE id IN (`+placeholders+`)`, append([]any{collectionID}, args...)...)
@@ -1620,6 +1680,11 @@ func (d *DB) RemovePhotosFromCollection(ctx context.Context, collectionID int64,
 	if len(photoIDs) == 0 {
 		return nil
 	}
+	if managed, err := d.isFaceCollection(ctx, collectionID); err != nil {
+		return err
+	} else if managed {
+		return errFaceCollection
+	}
 	placeholders, args := idPlaceholders(photoIDs)
 	result, err := d.sql.ExecContext(ctx, `DELETE FROM collection_photos WHERE collection_id = ?
 		AND photo_path IN (SELECT path FROM photos WHERE id IN (`+placeholders+`))`, append([]any{collectionID}, args...)...)
@@ -1640,6 +1705,11 @@ func (d *DB) RemovePhotosFromGallery(ctx context.Context, galleryID int64, photo
 func (d *DB) DeleteCollection(ctx context.Context, id int64) error {
 	if name, err := d.CollectionName(ctx, id); err == nil && name == SelectedCollectionName {
 		return ErrProtectedCollection
+	}
+	if managed, err := d.isFaceCollection(ctx, id); err != nil {
+		return err
+	} else if managed {
+		return errFaceCollection
 	}
 	tx, err := d.sql.BeginTx(ctx, nil)
 	if err != nil {

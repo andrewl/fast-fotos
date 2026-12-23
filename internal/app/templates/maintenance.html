@@ -10,5 +10,31 @@
   </div>
   <p id="index-progress" aria-live="polite" hidden></p>
   <p id="detection-progress" aria-live="polite" hidden></p>
+  <h2>Object detection model</h2>
+  <p>Changing models clears all existing object labels and runs detection again. This can take some time.</p>
+  {{if .DetectorDisabled}}<p>Object detection is disabled. Set <code>OBJECT_MODEL_DIR</code> to enable it.</p>{{end}}
+  <form method="post" action="/maintenance/object-detector" class="detector-settings">
+    <label for="detector">Model</label>
+    <select id="detector" name="detector">
+      <option value="yolo11"{{if eq .ObjectDetector "yolo11"}} selected{{end}}>YOLO11 Small — faster, 80 common categories (default)</option>
+      <option value="yolo-world"{{if eq .ObjectDetector "yolo-world"}} selected{{end}}>YOLO-World Large — slower, broader editable categories (experimental)</option>
+    </select>
+    <p>YOLO-World requires a separate model download and can produce incorrect labels. Both models analyse thumbnails, so small objects may be missed. See the README for installation.</p>
+    {{if .DetectorError}}<p role="alert">{{.DetectorError}} Existing labels and the selected model were not changed.</p>{{end}}
+    {{if .DetectorChanged}}<p role="status">Model changed. Existing object labels were cleared and detection will run again.</p>{{end}}
+    <button type="submit">Apply model</button>
+  </form>
+  <h2>Face detection</h2>
+  <p>Optional local face recognition groups similar faces. Names and matches can be corrected on the <a href="/faces">Faces</a> page. Face crops and biometric embeddings are stored in the database.</p>
+  {{if .FaceLoadError}}<p role="alert">Face detection could not start: {{.FaceLoadError}}</p>{{end}}
+  {{if .FaceError}}<p role="alert">{{.FaceError}} Face settings and data were not changed.</p>{{end}}
+  <form method="post" action="/maintenance/faces">
+    <button name="action" value="{{if .FaceEnabled}}disable{{else}}enable{{end}}" type="submit">{{if .FaceEnabled}}Disable face detection{{else}}Enable face detection{{end}}</button>
+  </form>
+  <p>Disabling stops new processing but retains existing face data. Install the separate face models first; see the README.</p>
+  <p>Clearing removes the records, but backups and database remnants may still contain face data.</p>
+  <form method="post" action="/maintenance/faces" onsubmit="return confirm('Disable face detection and delete all face data and names? Backups and database remnants may still contain them.')">
+    <button name="action" value="clear" type="submit">Disable and clear face data</button>
+  </form>
 </section>
 {{end}}

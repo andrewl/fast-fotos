@@ -113,6 +113,86 @@ while indexing is idle, the detector runs against the thumbnail of every photo n
 processed (it is interrupted whenever indexing starts and resumes afterwards) and stores distinct high-confidence COCO labels such as `Person` and
 `Bicycle` with the photo.
 
+### Optional YOLO-World detector
+
+YOLO-World uses an editable list of categories instead of the fixed COCO
+vocabulary. It is experimental: it can miss objects or produce incorrect tags,
+and is not necessarily more accurate than YOLO11. It processes existing
+thumbnails, so small objects can be missed. The supplied YOLO-World weights are
+[AGPL-3.0](https://huggingface.co/Instemic/yolo-world-onnx); the CLIP text
+encoder comes from [Xenova/clip-vit-base-patch32](https://huggingface.co/Xenova/clip-vit-base-patch32).
+The download is approximately 440 MB.
+
+Install into a writable host directory for `make dev`:
+
+```sh
+sh scripts/install-yolo-world.sh ./yolo-world-model
+OBJECT_MODEL_DIR=./fast-fotos-models \
+YOLO_WORLD_MODEL_DIR=./yolo-world-model make dev
+```
+
+For Compose, after installing as above:
+
+```sh
+YOLO_WORLD_HOST_DIR=./yolo-world-model docker compose up -d --build
+```
+
+The model files and their directory must be readable by the Compose container's
+user. Re-run the installer to fix file permissions if an earlier installation
+created unreadable model files.
+
+On the **Maintenance** page, select a model and choose **Apply model**. YOLO11
+Small is the default. The selection is saved in the database and survives
+restarts. Changing it clears all existing object labels and queues all available
+photos for detection again; indexing must be idle when changing models. The
+new model must load successfully before the selection or labels are changed.
+`OBJECT_DETECTOR=yolo11|yolo-world` sets the initial choice only when no model
+has been saved on the maintenance page. `YOLO_WORLD_MODEL_DIR` defaults to
+`./yolo-world-model` outside Compose; Compose uses `YOLO_WORLD_HOST_DIR` for
+the host directory.
+
+Edit `yolo-world-model/categories.txt` (one English category per line; at most
+256) and restart the app to change the vocabulary. Startup can take longer while
+the text model prepares the categories. Changing a model's files or vocabulary
+causes background detection to run again; in that case, existing labels remain
+visible until each photo is successfully processed. A full photo reindex is not
+required. Re-indexing a photo clears its old object labels immediately;
+background detection adds fresh labels afterwards.
+
+### Optional face detection
+
+Face detection is off by default. It runs locally in the background while
+indexing is idle, using the existing ONNX Runtime. It detects faces and groups
+similar faces into people; results are approximate, so review and correct them
+before relying on a match. Pending object detection runs first, and the initial
+face scan may take considerable time. Recognition does not identify a person's name:
+assign names yourself on the Faces page.
+
+Install the separate YuNet and SFace models:
+
+```sh
+sh scripts/install-face-models.sh ./face-models
+```
+
+For `make dev`, set `OBJECT_MODEL_DIR=./fast-fotos-models` to the directory
+containing ONNX Runtime, and optionally set `FACE_MODEL_DIR` (default
+`./face-models`). For Compose, set `FACE_MODEL_HOST_DIR` if the host models
+are not in `./face-models`. Then enable face detection in **Maintenance**.
+The Faces page shows the most recent available face for each person. Choose a
+person to browse their photo collection, name them, merge groups, move individual
+faces or remove false detections. Small, obscured or rotated faces can be missed
+or misidentified. Original images are used up to 60 megapixels and 128 MiB;
+otherwise the stored thumbnail is used when available.
+
+Face crops, names and biometric embeddings are stored in the application
+database, included in its backups, and are not sent to an external service.
+Protect access to the application and its database accordingly. Disabling face
+detection retains existing face data; **Disable and clear face data** removes
+the records without affecting photos or galleries. It does not erase backups or
+guarantee secure erasure from SQLite files. Identical images retain their
+face assignments across reindexing and moves; changed images are reanalysed and
+uncertain identities may need review.
+
 After enabling GeoNames for an existing database, run **Reindex all** once so
 previously indexed photos are processed and receive their locations.
 

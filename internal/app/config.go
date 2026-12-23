@@ -23,6 +23,9 @@ type Config struct {
 	InstanceName          string
 	GeoNamesDir           string
 	ObjectModelDir        string
+	ObjectDetector        string
+	WorldModelDir         string
+	FaceModelDir          string
 	// ONNX thread counts; 0 uses the ONNX Runtime default.
 	ONNXIntraOpThreads int
 	ONNXInterOpThreads int
@@ -58,6 +61,24 @@ func ConfigFromArgs(args []string) (Config, error) {
 		ResizeFilter:          "bilinear",
 		GeoNamesDir:           os.Getenv("GEONAMES_DIR"),
 		ObjectModelDir:        os.Getenv("OBJECT_MODEL_DIR"),
+		ObjectDetector:        strings.ToLower(strings.TrimSpace(os.Getenv("OBJECT_DETECTOR"))),
+		WorldModelDir:         os.Getenv("YOLO_WORLD_MODEL_DIR"),
+		FaceModelDir:          os.Getenv("FACE_MODEL_DIR"),
+	}
+	if config.ObjectDetector == "" {
+		config.ObjectDetector = "yolo11"
+	}
+	if config.WorldModelDir == "" {
+		config.WorldModelDir = "./yolo-world-model"
+	}
+	if config.FaceModelDir == "" {
+		config.FaceModelDir = "./face-models"
+	}
+	if config.ObjectDetector != "yolo11" && config.ObjectDetector != "yolo-world" {
+		return Config{}, errors.New("OBJECT_DETECTOR must be yolo11 or yolo-world")
+	}
+	if config.ObjectDetector == "yolo-world" && config.ObjectModelDir == "" {
+		return Config{}, errors.New("yolo-world requires OBJECT_MODEL_DIR")
 	}
 	if *instanceName != "" {
 		config.InstanceName = strings.TrimSpace(*instanceName)

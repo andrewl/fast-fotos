@@ -524,7 +524,7 @@ function updateIndexProgress() {
         detectionStatus.hidden = false;
         detectionStatus.textContent = detection.total === 0
           ? detection.message
-          : `Object detection: ${detection.processed} / ${detection.total} (${detection.percentage}%)`;
+          : `${detection.message} ${detection.processed} / ${detection.total} (${detection.percentage}%)`;
       } else if (detectionStatus) {
         detectionStatus.hidden = true;
       }

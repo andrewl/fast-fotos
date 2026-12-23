@@ -72,6 +72,26 @@ func TestConfigThumbnailMaxDimension(t *testing.T) {
 	}
 }
 
+func TestWorldDetectorConfig(t *testing.T) {
+	t.Setenv("PHOTO_ROOT", "/photos")
+	t.Setenv("OBJECT_DETECTOR", "yolo-world")
+	t.Setenv("OBJECT_MODEL_DIR", "")
+	t.Setenv("YOLO_WORLD_MODEL_DIR", "")
+	if _, err := ConfigFromEnvironment(); err == nil {
+		t.Fatal("YOLO-World accepted without model directories")
+	}
+	t.Setenv("OBJECT_MODEL_DIR", "/runtime")
+	t.Setenv("YOLO_WORLD_MODEL_DIR", "/world")
+	config, err := ConfigFromEnvironment()
+	if err != nil || config.ObjectDetector != "yolo-world" || config.WorldModelDir != "/world" {
+		t.Fatalf("YOLO-World config = %+v, %v", config, err)
+	}
+	t.Setenv("OBJECT_DETECTOR", "unsupported")
+	if _, err := ConfigFromEnvironment(); err == nil {
+		t.Fatal("unsupported detector accepted")
+	}
+}
+
 func TestConfigFromArgs(t *testing.T) {
 	t.Setenv("PHOTO_ROOT", "")
 	t.Setenv("DATABASE_PATH", "")
