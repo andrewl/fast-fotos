@@ -131,15 +131,19 @@ OBJECT_MODEL_DIR=./fast-fotos-models \
 YOLO_WORLD_MODEL_DIR=./yolo-world-model make dev
 ```
 
-For Compose, after installing as above:
+Compose automatically downloads YOLO-World on first startup into
+`./fast-fotos-models` by default, without selecting it. To use a different
+host directory, set `YOLO_WORLD_HOST_DIR` in your Compose `.env` file:
 
-```sh
-YOLO_WORLD_HOST_DIR=./yolo-world-model docker compose up -d --build
+```dotenv
+YOLO_WORLD_HOST_DIR=./yolo-world-model
 ```
 
-The model files and their directory must be readable by the Compose container's
-user. Re-run the installer to fix file permissions if an earlier installation
-created unreadable model files.
+Run `docker compose up -d --build` after changing it. Set
+`YOLO_WORLD_AUTO_INSTALL=false` in `.env` to disable the download and provide
+the files yourself. Compose needs write access to the directory when automatic
+installation is enabled; preinstalled files must be readable by the container
+user. An optional model download failure is logged and does not stop the app.
 
 On the **Maintenance** page, select a model and choose **Apply model**. YOLO11
 Small is the default. The selection is saved in the database and survives
@@ -151,7 +155,7 @@ has been saved on the maintenance page. `YOLO_WORLD_MODEL_DIR` defaults to
 `./yolo-world-model` outside Compose; Compose uses `YOLO_WORLD_HOST_DIR` for
 the host directory.
 
-Edit `yolo-world-model/categories.txt` (one English category per line; at most
+Edit `categories.txt` in the YOLO-World model directory (one English category per line; at most
 256) and restart the app to change the vocabulary. Startup can take longer while
 the text model prepares the categories. Changing a model's files or vocabulary
 causes background detection to run again; in that case, existing labels remain
@@ -168,7 +172,7 @@ before relying on a match. Pending object detection runs first, and the initial
 face scan may take considerable time. Recognition does not identify a person's name:
 assign names yourself on the Faces page.
 
-Install the separate YuNet and SFace models:
+For `make dev`, install the separate YuNet and SFace models:
 
 ```sh
 sh scripts/install-face-models.sh ./face-models
@@ -176,8 +180,12 @@ sh scripts/install-face-models.sh ./face-models
 
 For `make dev`, set `OBJECT_MODEL_DIR=./fast-fotos-models` to the directory
 containing ONNX Runtime, and optionally set `FACE_MODEL_DIR` (default
-`./face-models`). For Compose, set `FACE_MODEL_HOST_DIR` if the host models
-are not in `./face-models`. Then enable face detection in **Maintenance**.
+`./face-models`). Compose automatically downloads these models into
+`./face-models` on first startup; set `FACE_MODEL_HOST_DIR` in `.env` to
+choose another host directory, or `FACE_AUTO_INSTALL=false` to provide the
+models yourself. Automatic installation needs a writable directory; preinstalled
+files must be readable by the container user. Failed optional downloads are
+logged without stopping the app. Then enable face detection in **Maintenance**.
 The Faces page shows the most recent available face for each person. Choose a
 person to browse their photo collection, name them, merge groups, move individual
 faces or remove false detections. Small, obscured or rotated faces can be missed

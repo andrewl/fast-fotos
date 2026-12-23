@@ -16,7 +16,6 @@ install_model() {
     chmod 644 "$temporary"
     mv "$temporary" "$destination/$name"
   fi
-  chmod 644 "$destination/$name"
 }
 
 base=https://media.githubusercontent.com/media/opencv/opencv_zoo

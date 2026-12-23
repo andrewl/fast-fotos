@@ -15,7 +15,9 @@ services:
       OBJECT_DETECTOR: "${OBJECT_DETECTOR:-yolo11}"
       YOLO_WORLD_MODEL_DIR: /world-models
       FACE_MODEL_DIR: /face-models
-      OBJECT_AUTO_INSTALL: "true"
+      OBJECT_AUTO_INSTALL: "${OBJECT_AUTO_INSTALL:-true}"
+      YOLO_WORLD_AUTO_INSTALL: "${YOLO_WORLD_AUTO_INSTALL:-true}"
+      FACE_AUTO_INSTALL: "${FACE_AUTO_INSTALL:-true}"
       ONNX_INTRA_OP_THREADS: 2
       ONNX_INTER_OP_THREADS: 1
       THUMBNAIL_MAX_DIMENSION: 416
@@ -24,6 +26,6 @@ services:
       - ./pf:/photos
       - ./fast-fotos-geonames:/geonames
       - ./fast-fotos-models:/models
-      - "${YOLO_WORLD_HOST_DIR:-./fast-fotos-models}:/world-models:ro"
-      - "${FACE_MODEL_HOST_DIR:-./face-models}:/face-models:ro"
+      - "${YOLO_WORLD_HOST_DIR:-./fast-fotos-models}:/world-models"
+      - "${FACE_MODEL_HOST_DIR:-./face-models}:/face-models"
       - ./data:/data

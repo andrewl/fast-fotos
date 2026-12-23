@@ -13,7 +13,6 @@ install_file() {
   checksum="$3"
   if [ -e "$destination/$name" ]; then
     printf '%s  %s\n' "$checksum" "$destination/$name" | sha256sum -c -
-    chmod a+r "$destination/$name"
     return
   fi
   curl --fail --location --show-error --output "$temporary" "$url"

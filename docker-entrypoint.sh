@@ -4,6 +4,8 @@ set -eu
 
 geonames_directory="${GEONAMES_DIR:-}"
 object_model_directory="${OBJECT_MODEL_DIR:-}"
+world_model_directory="${YOLO_WORLD_MODEL_DIR:-}"
+face_model_directory="${FACE_MODEL_DIR:-}"
 
 database_path="${DATABASE_PATH:-}"
 if [ -n "$database_path" ]; then
@@ -25,6 +27,23 @@ if [ -n "$object_model_directory" ]; then
 fi
 if [ "${OBJECT_AUTO_INSTALL:-true}" = "true" ] && [ -n "$object_model_directory" ]; then
   gosu appuser /usr/local/bin/install-onnx.sh "$object_model_directory"
+fi
+
+install_optional_models() {
+  directory="$1"
+  installer="$2"
+  if ! (mkdir -p "$directory" &&
+        chown appuser:appuser "$directory" &&
+        gosu appuser "$installer" "$directory"); then
+    printf 'Warning: could not install optional models in %s; the application will continue without them.\n' "$directory" >&2
+  fi
+}
+
+if [ "${YOLO_WORLD_AUTO_INSTALL:-true}" = "true" ] && [ -n "$world_model_directory" ]; then
+  install_optional_models "$world_model_directory" /usr/local/bin/install-yolo-world.sh
+fi
+if [ "${FACE_AUTO_INSTALL:-true}" = "true" ] && [ -n "$face_model_directory" ]; then
+  install_optional_models "$face_model_directory" /usr/local/bin/install-face-models.sh
 fi
 
 exec gosu appuser /usr/local/bin/fast-fotos
