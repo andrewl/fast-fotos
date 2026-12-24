@@ -139,6 +139,8 @@ host directory, set `YOLO_WORLD_HOST_DIR` in your Compose `.env` file:
 YOLO_WORLD_HOST_DIR=./yolo-world-model
 ```
 
+For custom Docker configurations that set only `OBJECT_MODEL_DIR`, YOLO-World
+defaults to its `yolo-world` subdirectory. `YOLO_WORLD_MODEL_DIR` overrides it.
 Run `docker compose up -d --build` after changing it. Set
 `YOLO_WORLD_AUTO_INSTALL=false` in `.env` to disable the download and provide
 the files yourself. Compose needs write access to the directory when automatic
@@ -185,7 +187,9 @@ containing ONNX Runtime, and optionally set `FACE_MODEL_DIR` (default
 choose another host directory, or `FACE_AUTO_INSTALL=false` to provide the
 models yourself. Automatic installation needs a writable directory; preinstalled
 files must be readable by the container user. Failed optional downloads are
-logged without stopping the app. Then enable face detection in **Maintenance**.
+logged without stopping the app. For custom Docker configurations that set only
+`OBJECT_MODEL_DIR`, face models default to its `faces` subdirectory;
+`FACE_MODEL_DIR` overrides it. Then enable face detection in **Maintenance**.
 The Faces page shows the most recent available face for each person. Choose a
 person to browse their photo collection, name them, merge groups, move individual
 faces or remove false detections. Small, obscured or rotated faces can be missed

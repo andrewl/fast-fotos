@@ -4,6 +4,11 @@ set -eu
 
 geonames_directory="${GEONAMES_DIR:-}"
 object_model_directory="${OBJECT_MODEL_DIR:-}"
+if [ -n "$object_model_directory" ]; then
+  YOLO_WORLD_MODEL_DIR="${YOLO_WORLD_MODEL_DIR:-${object_model_directory%/}/yolo-world}"
+  FACE_MODEL_DIR="${FACE_MODEL_DIR:-${object_model_directory%/}/faces}"
+  export YOLO_WORLD_MODEL_DIR FACE_MODEL_DIR
+fi
 world_model_directory="${YOLO_WORLD_MODEL_DIR:-}"
 face_model_directory="${FACE_MODEL_DIR:-}"
 
